@@ -1,0 +1,78 @@
+# Desk: checks (principles, constraints, invariants)
+
+A release is reviewed against this file. `npm test` checks what code can check without bb. Commands: COMMANDS.md (skills/desk/SKILL.md is made from it by scripts/sync-skill.sh; they must match).
+
+## What it is
+1. Desk keeps its own data in its own SQLite database. bb's threads stay bb's: Desk reads them and sends messages into them. It archives a chat only when the user taps it.
+2. Every card belongs to a task. Its question is written once and never changed; only its drawing, priority and place ("For later") can be. A card is never lost: without a task it is refused, with `--new-task` as the way out.
+3. Every task has a priority, chosen when it is made. Due date and "comes back" are separate and optional.
+4. An answer goes to the card's chat, else the task's, else the chief. A chat counts as gone only on a definite answer from bb. A lookup that fails is shown and retried; it never reroutes.
+5. When a responsible chat is archived or deleted, the chief becomes responsible, and the log says so. Without a chief nobody is, and an answer that finds no chat is refused with the reason, not lost.
+6. Nothing in Desk works only on one person's setup: folders, chats, models and time zones come from settings or the machine.
+
+## Agents
+7. Agents are told what Desk is for and what they can do with it, not how each card must look. This is off until `bb desk setup`.
+8. A card shows what is needed to answer it: context, title, the deciding facts, the rest one tap away. No ids, paths or codes on it.
+9. When a button sends something to another person, the exact text is on the card. A drawn card that lacks it gets it added by Desk.
+10. The user's answers arrive in the chat as their own message, word for word, then a `[Desk]` line naming the card and task.
+11. Nothing that waits for the user holds a running turn.
+
+## Inbox
+12. One card at a time: priority, then due date, then age. "Later" cards of the task "Self-improvement" come last.
+13. The card on screen never changes or moves under the thumb. A card that is no longer waiting is never held on screen.
+14. A free text field is on every card and always on screen. "Ask" keeps the card; its reply shows under it.
+15. All answer buttons look the same: the app suggests no answer.
+16. Answering is one step and can't be sent twice. A refused send opens the card again and says why. An unconfirmed one says it may have arrived.
+17. "For later" is not an answer: no message goes out, the card stays open, and nothing reminds the user of it.
+18. A button to a page says what the page holds. Long text is folded, except the context and the exact text a button sends.
+
+## Drawn cards and pages
+19. They run in a sandboxed frame without access to bb or Desk, except the bridge (answer, save) after a tap.
+20. A drawn card never fails blank: empty, broken or frozen, it says so and the plain card is there instead.
+21. Whatever the drawing doesn't offer (an option, a row, the page) Desk shows under it. A button naming an answer the card doesn't have is refused when the card is written.
+22. Pictures are stored with the card and load in space reserved for them. One that can't be read is refused by name.
+23. A card keeps its own copy of the parts it uses: changing a part never changes a card.
+
+## Failing loudly
+24. Every failure the user should know shows where it happened and as a red mark in the footer, with the details behind it. No space is taken while there is none.
+25. Reads keep the last good data and say how old it is. A problem clears itself when its thing succeeds.
+26. One bad item never stops the rest. A failed job becomes a card.
+27. Every change to tasks and cards is in the log with who made it.
+28. Retries are safe: the same `--ref`, or the same open title in a topic, writes nothing twice.
+
+## Chat
+29. What works right now is on top, then the chief, then recent chats, then older ones without an end. "The user wrote in it" means their own words; when that can't be told, it is never shown as theirs.
+30. The line under a chat is something real (last words, last card or result, its task), never made up.
+31. The list answers from Desk's own index, filled in the background; if that is behind, the tab says so.
+32. Usage is counted from Claude Code's session files, never estimated. What isn't counted is shown.
+
+## Tasks
+33. One sign means one thing on every screen.
+34. You / Agent hands a task over: it changes hands only when bb took the message to the chat.
+35. The notes are one Markdown text the user can edit.
+
+## Knowledge
+36. Read-only. It shows everything agents read: notes, rules, skills, and what they are told besides. Keys are masked, files that hold secrets and hidden folders are refused.
+37. A missing folder is an empty section, a folder that can't be read is said so.
+
+## Improve
+38. Only collecting runs by itself. Cases and changes are written after the user decided them. Desk applies nothing.
+39. A finding that went wrong names where: you, setup, tooling, harness or model. A case's stored text is never changed.
+40. A case counts only when the user said "right".
+
+## Voice app (optional)
+41. Only technical data, never text: only listed fields are kept, anything else becomes "other".
+42. "All right" is said only when nothing is open or waiting, every device was heard lately and no event was lost.
+43. A number resting on fewer than 5 measurements is marked.
+
+## Navigation and layout
+44. Phone first: 400 px wide, light and dark. It must also hold on a wide screen.
+45. Every screen has its own address and is one history entry. Back closes sheets first, never steps through filters or cards, and never leaves Desk by accident. A reload shows the same screen.
+46. In bb's Mac app nothing clickable lies in a drag area.
+47. No microphone buttons and no notifications.
+
+## Release
+48. Building and testing never touch a bb someone uses: a separate instance with its own data folder and ports.
+49. A fresh chat really receives Desk's text and skills; a skill's header is valid YAML.
+50. `dist/` is rebuilt and committed with the source: bb installs from it.
+51. Nothing personal in code, tests, texts, pictures or history.

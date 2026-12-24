@@ -1,0 +1,47 @@
+{
+  "sdkMajor": 0,
+  "sdkVersion": "0.6.255",
+  "artifactFormatVersion": 2,
+  "pluginId": "desk",
+  "pluginVersion": "0.1.0",
+  "builtWith": {
+    "bbVersion": "0.52.0",
+    "pluginSdkVersion": "0.6.255"
+  },
+  "runtimeSlots": [
+    "jsxRuntime",
+    "pluginSdkApp",
+    "react",
+    "reactDom"
+  ],
+  "chunks": [
+    "chunks/chunk-2E3VFUVJ.js",
+    "chunks/chunk-43P4BOXZ.js",
+    "chunks/chunk-6BPPZGNG.js",
+    "chunks/chunk-73MVE2F6.js",
+    "chunks/chunk-74F2R4BI.js",
+    "chunks/chunk-77MPBX3S.js",
+    "chunks/chunk-AXQ6CDEG.js",
+    "chunks/chunk-DCKC6KNH.js",
+    "chunks/chunk-FEF7ULMV.js",
+    "chunks/chunk-FWBCORJX.js",
+    "chunks/chunk-JYKVMHDW.js",
+    "chunks/chunk-PGVFVX2V.js",
+    "chunks/chunk-Q7HFOQ3E.js",
+    "chunks/chunk-TI42H2CN.js",
+    "chunks/chunk-TY3QNMXI.js",
+    "chunks/chunk-YNL76EN7.js"
+  ],
+  "entryChunks": [
+    "chunks/chunk-6BPPZGNG.js",
+    "chunks/chunk-FWBCORJX.js",
+    "chunks/chunk-JYKVMHDW.js",
+    "chunks/chunk-TI42H2CN.js",
+    "chunks/chunk-YNL76EN7.js"
+  ],
+  "chunkRuntimeSlots": [
+    "classVarianceAuthority",
+    "clsx",
+    "tailwindMerge"
+  ]
+}
