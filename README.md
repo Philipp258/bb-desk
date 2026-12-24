@@ -65,13 +65,13 @@ In the Chat tab: how full the limits of your Claude or Grok plan are, and which 
 
 ## Your data
 
-Everything is in a database in bb's data folder (`plugins/desk/data.db`). It reads bb's chats and, for Usage, the files Claude Code and Grok Build keep on the same machine. Desk sends none of this anywhere. Usage asks the providers one thing: how full your limits are (see below).
+Everything is in a database in bb's data folder (`plugins/desk/data.db`). It reads bb's chats and, for Usage, the files Claude Code and Grok Build keep on the same machine. Desk sends none of this anywhere. For Usage it asks the providers how full your limits are and, if you name key files, OpenRouter and ElevenLabs what was spent (see Usage above).
 
 ## Known limits
 
 - Built and used daily by one person, on Linux with Claude Code, on Android (Chrome-based browser) and in bb's Mac app. With bb itself on a Mac it was tried once: all tests, and the screens in Safari's engine and Chromium, without an agent signed in. Other providers and browsers aren't tried.
 - English only.
-- Usage counts Claude Code and Grok Build. Chats with other agents are named there as not counted.
+- Usage counts Claude Code and Grok Build. For chats with other agents the Claude view only says how many there were.
 - No way to edit notes or rules in Knowledge; that goes through your agents.
 - The view "Voice" is for the voice app [Dictate & Delegate](https://github.com/Philipp258/dictate-and-delegate) and stays empty without it.
 - `look.py` in the skill desk-cards (a picture of a card before it goes out) needs Python with Playwright.
