@@ -17,6 +17,7 @@ import { Instructions, type JobText } from "./src/instructions.js";
 import { Improve } from "./src/improve.js";
 import { CHAT_RULES, Chats, EVENT_PAGE, PAGE, type BbEvent, type BbThread } from "./src/chats.js";
 import { Usage } from "./src/usage.js";
+import { readClaudeLimits, readGrokCalls, readGrokLimits, readServices, type LimitRead } from "./src/usage-sources.js";
 import { CHIEF_EVENTS, Voice } from "./src/voice.js";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
@@ -49,6 +50,10 @@ export default async function plugin(bb: BbPluginApi) {
     helperHours: { type: "number", label: "Cleanup: hours after which a finished helper chat you never wrote in may be archived", default: CHAT_RULES.helperHours },
     quietDays: { type: "number", label: "Cleanup: days of quiet after which a chat you wrote in may be archived", default: CHAT_RULES.quietDays },
     claudeSessions: { type: "string", label: "Claude Code's session files (Usage)", default: join(home, ".claude", "projects") },
+    grokHome: { type: "string", label: "Grok Build's folder (Usage)", default: join(home, ".grok") },
+    usageCall: { type: "boolean", label: "Usage: when bb can't read how full Claude's limits are, let Claude Code make one tiny call to find out (about 1,000 tokens of the smallest model, at most every 5 minutes, only while chats use Claude)", default: false },
+    usageCallModel: { type: "string", label: "Usage: the model for that call", default: "claude-haiku-5-5" },
+    usageKeyFiles: { type: "string", label: "Usage: files with the keys of pay-per-use services (one per line, NAME=key inside; OPENROUTER_API_KEY and ELEVENLABS_API_KEY can be asked what was spent)", default: "" },
     childModel: { type: "string", label: "Model for chats started with bb desk task start (empty: bb's default)", default: "" },
     childReasoning: { type: "string", label: "Reasoning level for those chats (empty: bb's default)", default: "" },
     childPermission: { type: "string", label: "Permission mode for those chats (empty: bb's default)", default: "" },
@@ -242,7 +247,31 @@ export default async function plugin(bb: BbPluginApi) {
     const list = (Array.isArray(r) ? r : ((r as { events?: unknown[] }).events ?? [])) as Record<string, unknown>[];
     return list.map((e) => ({ seq: Number(e.seq), type: String(e.type), createdAt: Number(e.createdAt), turnId: ((e.scope as { turnId?: string } | undefined)?.turnId ?? null) as string | null, data: (e.data ?? {}) as Record<string, unknown> }));
   };
-  const usage = new Usage(store, () => ({ root: cfg.claudeSessions, script: own("scripts/usage-scan.mjs") }));
+  /** What bb itself knows of Claude's limits (its provider-usage contract); null when this sign-in can't be asked. */
+  const claudeLimitsViaBb = async (): Promise<LimitRead | null> => {
+    const call = (method: string, input: unknown) => soon(bb.sdk.plugins.callRpc({ pluginId: "provider-claude-code", method: `provider-usage.v1.${method}`, input, outputSchema: z.any() } as never), "Claude's limits") as Promise<any>;
+    const { resources } = (await call("listResources", {})) as { resources?: { id: string }[] };
+    for (const x of resources ?? []) {
+      const got = (await call("getResource", { resourceId: x.id, refresh: true })) as { usage?: any };
+      const u = got.usage ?? got;
+      if (u?.status !== "ok") continue;
+      const w = (u.windows as { kind: string; usedPercent: number; resetsAt: string | null; model: string | null }[]).filter((v) => !v.model && (v.kind === "five-hour" || v.kind === "weekly"));
+      if (w.length) return w.map((v) => ({ kind: v.kind === "weekly" ? "seven_day" : "five_hour", used: v.usedPercent / 100, resets: v.resetsAt ? Date.parse(v.resetsAt) : null, at: Date.now() }));
+    }
+    return null;
+  };
+  const usage = new Usage(store, () => ({
+    root: cfg.claudeSessions,
+    optional: cfg.claudeSessions === join(home, ".claude", "projects"),
+    script: own("scripts/usage-scan.mjs"),
+    grokCalls: (since) => readGrokCalls(cfg.grokHome, since),
+    readers: (seenAt) => ({
+      claude: () => readClaudeLimits(claudeLimitsViaBb, { on: cfg.usageCall, model: cfg.usageCallModel }),
+      grok: () => readGrokLimits(cfg.grokHome, seenAt("grok") ?? 0),
+    }),
+    services: () => readServices(lines(cfg.usageKeyFiles)),
+  }));
+  usage.chief = () => deskSettings().chief;
   /** The voice app's part of the minute, on its own: whatever fails or hangs here is its own problem, never the minute
    *  check's (due dates, answers on cards). */
   async function voiceMinute() {
@@ -276,14 +305,26 @@ export default async function plugin(bb: BbPluginApi) {
       chatsBusy = false;
     }
   }
-  const readUsage = () =>
-    usage.read().then(
-      () => store.resolve("usage"),
-      (e) => {
-        store.problem("usage", "How much the chats used couldn't be read", e instanceof Error ? e.message : String(e));
-        changed();
-      },
-    );
+  const USAGE_PROBLEMS: Record<string, string> = {
+    claude: "What the chats used of Claude couldn't be read", grok: "What the chats used of Grok couldn't be read",
+    "limit:claude": "How full Claude's limits are couldn't be read", "limit:grok": "How full Grok's limit is couldn't be read", services: "What the pay-per-use services cost couldn't be read",
+  };
+  const readUsage = async () => {
+    try {
+      await usage.read();
+      const failed = usage.failed();
+      for (const [k, what] of Object.entries(USAGE_PROBLEMS)) {
+        const why = failed.get(k);
+        if (why) store.problem(`usage:${k}`, what, `${why}\nThe usage page shows it too. Desk tries again by itself.`);
+        else store.resolve(`usage:${k}`);
+      }
+      store.resolve("usage");
+      if (failed.size) changed();
+    } catch (e) {
+      store.problem("usage", "How much the chats used couldn't be read", e instanceof Error ? e.message : String(e));
+      changed();
+    }
+  };
 
   /** `bb desk setup`: which chat is the chief, and that agents are told about Desk. */
   const setup = async (v: { chief?: string; tellAgents?: boolean; memoryDir?: string; rulesFile?: string }) => {
@@ -439,10 +480,11 @@ export default async function plugin(bb: BbPluginApi) {
       const rows = new Map(chats.byIds(hits.map((h) => h.thread.id), chief).map((x) => [x.id, x]));
       return { rows: hits.flatMap((h) => { const row = rows.get(h.thread.id); const m = h.matches.find((x) => x.sourceKind.endsWith("message")); return row && m ? [{ ...row, about: { kind: "message", text: m.text.replace(/\s+/g, " ").slice(0, 240) } }] : []; }) };
     }),
-    usage: ({ days }) => plain(() => {
-      const v = usage.view(days);
-      if (!v.reading && (!v.readAt || Date.now() - v.readAt > 60_000)) void readUsage().then(changed);
-      return { ...v, reading: v.reading || !v.readAt };
+    usage: (q) => plain(() => {
+      // Reading goes on behind the answer; the page reads again when it is through.
+      const at = usage.readAt();
+      if (!at || Date.now() - at > 60_000) void readUsage().then(changed);
+      return usage.view(q);
     }),
     voice: ({ days }) => plain(() => voice.view(days)),
     voiceDeviceRemove: ({ device }) => plain(() => {
@@ -584,6 +626,8 @@ export default async function plugin(bb: BbPluginApi) {
   });
   /** Every 10 minutes: what the chats used, so the Usage view opens with recent numbers. */
   bb.background.schedule("desk-usage", "*/10 * * * *", () => readUsage());
+  // Also soon after a start: a first reading that a restart cut off goes on, instead of waiting for the next ten minutes.
+  setTimeout(() => void readUsage().then(changed), 5000).unref();
   /** Every 5 minutes: failed job runs become cards. */
   bb.background.schedule("desk-jobs", "*/5 * * * *", async () => {
     const r = await readJobs();

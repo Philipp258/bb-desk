@@ -10,14 +10,13 @@ import { errText, useDeskRpc, useLive, withTimeout } from "../data.js";
 import { WaitSign } from "../signs.js";
 import { Jobs, short, useNow } from "./parts.js";
 import { isFailed, isJobRun, isRunning, jobName, type ChatInfo, type Thread, type Tree } from "./tree.js";
-import { Usage } from "./Usage.js";
 import { VoiceApp } from "./VoiceApp.js";
 
 type Row = Omit<ChatListView["recent"][number], "about"> & { about: { kind: string; text: string } | null };
 type Ctx = { live: Map<string, Thread>; info: Map<string, ChatInfo>; current: string | null; chief: string; now: number; onOpen: (id: string) => void };
-type View = "chats" | "jobs" | "usage" | "voice";
+type View = "chats" | "jobs" | "voice";
 
-export function ChatList(props: { tree: Tree; status: "error" | "loading" | "ready"; info: Map<string, ChatInfo>; linksError: string | null; chief: string; current: string | null; onOpen: (id: string) => void; onClose?: () => void }) {
+export function ChatList(props: { tree: Tree; status: "error" | "loading" | "ready"; info: Map<string, ChatInfo>; linksError: string | null; chief: string; current: string | null; onOpen: (id: string) => void; onUsage: () => void; onClose?: () => void }) {
   const { tree, info, chief, current, onOpen, onClose } = props;
   const now = useNow();
   const [view, setView] = useState<View>("chats");
@@ -34,8 +33,11 @@ export function ChatList(props: { tree: Tree; status: "error" | "loading" | "rea
       <div className={cn("flex items-center pb-1 pt-2", onClose ? "gap-1 px-3" : "gap-0.5 px-2")} role="tablist">
         {tab("chats", <MessagesSquare className="size-4" />, "Chats")}
         {tab("jobs", <Repeat className="size-4" />, "Jobs", failedJobs ? <span className="text-xs font-semibold text-destructive" aria-label={`${failedJobs} failed today`}>{failedJobs}</span> : null)}
-        {tab("usage", <Sigma className="size-4" />, "Usage")}
         {tab("voice", <AudioLines className="size-4" />, "Voice")}
+        {/* Not a view of this list but a page of its own. */}
+        <button type="button" onClick={props.onUsage} className={cn("flex h-9 items-center whitespace-nowrap rounded-full text-sm text-muted-foreground hover:bg-accent/50", onClose ? "gap-1.5 px-3" : "gap-1 px-2")}>
+          <Sigma className="size-4" /> Usage
+        </button>
         <span className="flex-1" />
         {onClose ? (
           <button type="button" onClick={onClose} aria-label="Close all chats" className="flex size-10 items-center justify-center rounded-full hover:bg-accent">
@@ -58,7 +60,7 @@ export function ChatList(props: { tree: Tree; status: "error" | "loading" | "rea
       ) : null}
       <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain pb-4">
         {props.status === "error" ? <ErrorLine className="mx-3 mb-2">bb's live list couldn't be read: what works right now may be missing.</ErrorLine> : null}
-        {view === "jobs" ? <Jobs live={tree.byId} current={current} now={now} onOpen={onOpen} /> : view === "usage" ? <Usage onOpen={onOpen} /> : view === "voice" ? <VoiceApp /> : q.trim() ? <Results q={q.trim()} ctx={ctx} /> : <Chats ctx={ctx} linksError={props.linksError} />}
+        {view === "jobs" ? <Jobs live={tree.byId} current={current} now={now} onOpen={onOpen} /> : view === "voice" ? <VoiceApp /> : q.trim() ? <Results q={q.trim()} ctx={ctx} /> : <Chats ctx={ctx} linksError={props.linksError} />}
       </div>
     </div>
   );

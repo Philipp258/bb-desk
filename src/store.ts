@@ -296,6 +296,15 @@ export const MIGRATIONS: string[] = [
   `UPDATE findings SET found_by = 'user' WHERE found_by = 'him'`,
   `UPDATE cases SET created_by = 'user' WHERE created_by = 'him'`,
   `UPDATE changelog SET by = 'user' WHERE by = 'him'`,
+  // The usage page: every model call for 100 days (Claude Code deletes its own files after about 30), what the
+  // providers themselves say about their limits, and when a limit was used up. usage_calls and usage_files above are
+  // what the version before used; they stay for a way back and are no longer written.
+  `CREATE TABLE usage_log (id TEXT PRIMARY KEY, source TEXT NOT NULL, session TEXT NOT NULL, at INTEGER NOT NULL, model TEXT NOT NULL, helper INTEGER NOT NULL, fresh INTEGER NOT NULL, reread INTEGER NOT NULL, cached5m INTEGER NOT NULL, cached1h INTEGER NOT NULL, written INTEGER NOT NULL, weight REAL, place TEXT) WITHOUT ROWID`,
+  `CREATE INDEX usage_log_at ON usage_log(source, at)`,
+  `CREATE TABLE usage_read (path TEXT PRIMARY KEY, bytes INTEGER NOT NULL)`,
+  `CREATE TABLE usage_full (source TEXT NOT NULL, kind TEXT NOT NULL, resets INTEGER NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (source, kind, resets))`,
+  `CREATE TABLE usage_limits (source TEXT NOT NULL, kind TEXT NOT NULL, at INTEGER NOT NULL, used REAL NOT NULL, resets INTEGER, PRIMARY KEY (source, kind, at))`,
+  `CREATE INDEX usage_log_session ON usage_log(session)`,
 ];
 
 /** A plain migrator with bb.storage.migrate's semantics, for tests and tools that open the db directly. */

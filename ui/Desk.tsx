@@ -13,6 +13,7 @@ import { readAhead } from "./knowledge/tree.js";
 import { NavContext, useNav, useDeskRpc, useLive, errText, type DeskNav, isNetworkError } from "./data.js";
 import { LEAVE_WINDOW_MS, entryBack, guardBehind, guardOf, historyIndex, isGuard, loc, locKey, locPath, locSearch, noteArrival, noteAt, noteEntry, nothingBehind, parseLoc, realOf, stepsBackTo, withoutOverlay, type Loc, type Tab } from "./route.js";
 import { FileScreen } from "./FileScreen.js";
+import { UsageTitle } from "./usage/words.js";
 import type { Overview } from "../src/views";
 
 // A tab's code comes from its own file. A file that can't be loaded (a release replaced it while the page was
@@ -22,6 +23,8 @@ const Chat = recoverableLazy(() => import("./tabs/Chat.js").then((m) => ({ defau
 const Tasks = recoverableLazy(() => import("./tabs/Tasks.js").then((m) => ({ default: m.Tasks })), "The Tasks tab");
 const Knowledge = recoverableLazy(() => import("./tabs/Knowledge.js").then((m) => ({ default: m.Knowledge })), "The Knowledge tab");
 const Improve = recoverableLazy(() => import("./tabs/Improve.js").then((m) => ({ default: m.Improve })), "The Improve tab");
+
+const UsageScreen = recoverableLazy(() => import("./usage/UsageScreen.js").then((m) => ({ default: m.UsageScreen })), "The usage page");
 
 const TABS: { id: Tab; label: string; icon: typeof InboxIcon }[] = [
   { id: "inbox", label: "Inbox", icon: InboxIcon },
@@ -57,7 +60,7 @@ function tabTop(t: Tab, here: Loc): Loc {
   if (t === "knowledge") return loc("knowledge");
   if (t === "improve") return loc("improve", [], here.params.v ? { v: here.params.v } : {});
   if (t === "inbox") return loc("inbox", here.rest.slice(0, 1));
-  if (here.params.file) return loc(t, here.rest);
+  if (here.params.file || here.params.usage) return loc(t, here.rest);
   return withoutOverlay(here);
 }
 
@@ -372,6 +375,19 @@ export function DeskApp({ subPath, experimental_search }: PluginNavPanelProps) {
               </section>
             ) : null,
           )}
+          {here.params.usage ? (
+            // Over the tab it was opened from, like a file. Its choices (provider, time, list) stand in the address.
+            <Suspense fallback={<div className="absolute inset-0 z-20 bg-background p-8 text-center text-sm text-muted-foreground">Loading {UsageTitle}…</div>}>
+              <UsageScreen
+                params={here.params}
+                onChange={(p: Record<string, string>) => nav.go({ ...withoutOverlay(here), params: { ...here.params, ...p } }, { replace: true })}
+                onBack={() => {
+                  const { usage: _u, src: _s, by: _b, part: _p, ...params } = here.params;
+                  nav.up({ ...withoutOverlay(here), params });
+                }}
+              />
+            </Suspense>
+          ) : null}
           {here.params.file ? (
             <FileScreen
               key={here.params.file}

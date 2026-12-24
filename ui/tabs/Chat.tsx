@@ -32,6 +32,8 @@ export function Chat() {
   const tabRef = useRef(nav.tab);
   tabRef.current = nav.tab;
   const overlayRef = useRef(here.overlay);
+  const paramsRef = useRef(here.params);
+  paramsRef.current = here.params;
   overlayRef.current = here.overlay;
 
   const live = useSidebarThreads();
@@ -79,7 +81,7 @@ export function Chat() {
         if (chosen.current) return;
         const id = r.threadId ?? nav.chief;
         setInitial(id);
-        if (tabRef.current === "chat") nav.go(loc("chat", [id], {}, overlayRef.current ?? null), { replace: true }); // ☰ tapped meanwhile stays open
+        if (tabRef.current === "chat") nav.go(loc("chat", [id], paramsRef.current, overlayRef.current ?? null), { replace: true }); // ☰ tapped meanwhile, or a page over the tab (Usage, a file), stays open
       })
       .catch((e) => {
         setLastError(errText(e));
@@ -127,7 +129,7 @@ export function Chat() {
   const lookingUp = !!current && !activeThread && (live.status !== "ready" || !look || look.state === "loading");
 
   const list = (
-    <ChatList tree={tree} status={live.status} info={info} linksError={links.error} chief={nav.chief} current={current} onOpen={open} onClose={nav.wide ? undefined : () => setListOpen(false)} />
+    <ChatList tree={tree} status={live.status} info={info} linksError={links.error} chief={nav.chief} current={current} onOpen={open} onUsage={() => nav.push({ ...here, overlay: null, params: { ...here.params, usage: "today" } })} onClose={nav.wide ? undefined : () => setListOpen(false)} />
   );
 
   const header = (

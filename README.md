@@ -49,6 +49,14 @@ From then on every agent is told what Desk is and how to use it when its next se
 - your own parts for drawn cards
 - after how many days a chat leaves "Recent"
 
+## Usage
+
+In the Chat tab: how full the limits of your Claude or Grok plan are, and which tasks, chats and jobs used the tokens. Tokens are counted from the files on this machine; the percentages are an estimate, weighed by price, and the page says so. Without Claude Code or Grok Build the page is empty.
+
+- **Claude's limits** are read through bb, which costs nothing. It doesn't work with every sign-in (not with a long-lived token from `claude setup-token`). Then the page says so, and a setting, off by default, lets Claude Code find out with one tiny call: about 1,000 tokens of the smallest model, at most every 5 minutes and only after new work.
+- **Grok's limit** stands only in Grok's own log. Desk opens Grok for a few seconds, without a message, at most every 20 minutes and only after new work.
+- **Services paid per use** (OpenRouter, ElevenLabs) show what was spent if you name the files with their keys in the settings. A key goes only to its own service and is never stored or shown.
+
 ## For agents
 
 `bb desk --help`, and [COMMANDS.md](COMMANDS.md). Agents get three skills with it: **desk** (the commands), **desk-cards** (drawing a card, with a library of parts), **findings** (what went well or wrong, written so that you can act on it).
@@ -57,13 +65,13 @@ From then on every agent is told what Desk is and how to use it when its next se
 
 ## Your data
 
-Everything is in a database in bb's data folder (`plugins/desk/data.db`). Desk sends nothing anywhere; it reads bb's chats and, for Usage, Claude Code's session files on the same machine.
+Everything is in a database in bb's data folder (`plugins/desk/data.db`). It reads bb's chats and, for Usage, the files Claude Code and Grok Build keep on the same machine. Desk sends none of this anywhere. Usage asks the providers one thing: how full your limits are (see below).
 
 ## Known limits
 
 - Built and used daily by one person, on Linux with Claude Code, on Android (Chrome-based browser) and in bb's Mac app. Other providers and browsers aren't tried.
 - English only.
-- Usage counts Claude Code only.
+- Usage counts Claude Code and Grok Build. Chats with other agents are named there as not counted.
 - No way to edit notes or rules in Knowledge; that goes through your agents.
 - The view "Voice" is for the voice app [Dictate & Delegate](https://github.com/Philipp258/dictate-and-delegate) and stays empty without it.
 - `look.py` in the skill desk-cards (a picture of a card before it goes out) needs Python with Playwright.

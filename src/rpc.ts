@@ -2,6 +2,7 @@
 // types in views.ts (kept as z.any() on the wire; views.ts is the one definition both sides import).
 import { defineRpcContract } from "@get-bb/plugin-sdk";
 import { z } from "zod";
+import { RANGES } from "./usage.js";
 import { KINDS, LENGTHS } from "./voice.js";
 
 const taskId = z.string().regex(/^task_[A-Za-z0-9]+$/, "a task id (task_…)");
@@ -125,8 +126,8 @@ export const rpcContract = defineRpcContract({
   chatSearch: { input: z.object({ q: z.string().min(1).max(200), deep: z.boolean().optional() }).strict(), output: z.any() },
   /** The regular jobs' runs of the last 7 days, archived ones too. */
   jobRuns: { input: z.null(), output: z.any() },
-  /** Tokens per chat and job: today (0) or the last 7 days. */
-  usage: { input: z.object({ days: z.union([z.literal(0), z.literal(7)]) }).strict(), output: z.any() },
+  /** The usage page: limits, tokens per task, chat and job, over a range or a part of it the user tapped. */
+  usage: { input: z.object({ source: z.enum(["claude", "grok"]).optional(), range: z.enum(RANGES), part: z.object({ from: z.number(), to: z.number() }).strict().nullable().optional() }).strict(), output: z.any() },
   /** The voice app: devices, problems, how long the steps take, over 1, 7 or 30 days. */
   voice: { input: z.object({ days: z.union([z.literal(1), z.literal(7), z.literal(30)]) }).strict(), output: z.any() },
   /** Takes a device off the list, with everything it sent; it is back when it sends again. */
