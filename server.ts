@@ -10,9 +10,9 @@ import { deskCli } from "./src/cli.js";
 import { rpcContract } from "./src/rpc.js";
 import { once, requestRef, requestState } from "./src/once.js";
 import { agentText } from "./src/agent-text.js";
-import { hostFile, setBbDir } from "./src/files.js";
+import { hostFile, linkPath, setBbDir } from "./src/files.js";
 import { readParts } from "./src/parts.js";
-import { KnowledgeList, knowledgeFile, knowledgeSearch } from "./src/knowledge.js";
+import { KnowledgeList, knowledgeFile, knowledgePage, knowledgeSearch } from "./src/knowledge.js";
 import { Instructions, type JobText } from "./src/instructions.js";
 import { Improve } from "./src/improve.js";
 import { CHAT_RULES, Chats, EVENT_PAGE, PAGE, type BbEvent, type BbThread } from "./src/chats.js";
@@ -410,7 +410,13 @@ export default async function plugin(bb: BbPluginApi) {
       store.saveScreen(id, value);
       return { ok: true as const };
     }),
-    hostFile: ({ path }) => plain(() => hostFile(path)),
+    hostFile: ({ path }) => plain(async () => {
+      // A note or a page of the notes opens in Knowledge, where the user finds it again.
+      const p = linkPath(path);
+      const entry = p.startsWith(`${roots().memoryDir}/`) && /\.(md|html?)$/i.test(p) ? await knowledge.entry(p) : null;
+      if (entry) return { path: p, name: entry.title, kind: "other" as const, size: 0, mtime: 0, knowledge: entry };
+      return hostFile(path);
+    }),
     cardUnsure: ({ id, arrived, requestId }) =>
       tap(requestId, "cardUnsure", requestRef(id, arrived), async () => {
         const c = store.resolveUnsure(id, arrived, "user");
@@ -516,6 +522,7 @@ export default async function plugin(bb: BbPluginApi) {
       }),
     knowledge: (input) => knowledge.get(!!input?.fresh),
     knowledgeFile: ({ path }) => plain(() => knowledgeFile(roots(), path)),
+    knowledgePage: ({ path }) => plain(() => knowledgePage(roots(), path)),
     knowledgeSearch: async ({ q }) => knowledgeSearch(await knowledge.get(), q, instructions),
     log: ({ task, before, limit }) => store.events({ task, before, limit: limit ?? 100 }).map(eventView),
     problems: ({ all }) => store.problems(all).map(problemView),

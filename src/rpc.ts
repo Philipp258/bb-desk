@@ -158,6 +158,8 @@ export const rpcContract = defineRpcContract({
   /** `fresh`: read the files again before answering (else the kept list, checked behind the answer). */
   knowledge: { input: z.object({ fresh: z.boolean().optional() }).strict().nullable(), output: z.any() },
   knowledgeFile: { input: z.object({ path: z.string().min(1).max(1000) }).strict(), output: z.any() },
+  /** A page of the notes (HTML), for its frame. */
+  knowledgePage: { input: z.object({ path: z.string().min(1).max(1000) }).strict(), output: z.any() },
   knowledgeSearch: { input: z.object({ q: z.string().min(1).max(200) }).strict(), output: z.any() },
   /** What happened (newest first), all or one task's; paging with `before`. */
   log: { input: z.object({ task: taskId.optional(), before: z.number().int().optional(), limit: z.number().int().min(1).max(500).optional() }).strict(), output: z.any() },

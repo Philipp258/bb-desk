@@ -57,6 +57,8 @@ A release is reviewed against this file. `npm test` checks what code can check w
 ## Knowledge
 36. Read-only. It shows everything agents read: notes, rules, skills, and what they are told besides. Keys are masked, files that hold secrets and hidden folders are refused.
 37. A missing folder is an empty section, a folder that can't be read is said so.
+37a. An HTML page among the notes is one entry with its note (`page: name.html` in the note's header, the file beside it), marked "Page"; the note is behind the (i). A page without a note is still listed; a missing page is said in red. A page's code is never shown as text or searched.
+37b. Such a page gets nothing: no login, storage, bb or Desk, no request to anywhere, pictures only from the notes folder. What it brings along runs. A script error, something refused, or a page that doesn't start is said above it.
 
 ## Improve
 38. Only collecting runs by itself. Cases and changes are written after the user decided them. Desk applies nothing.
@@ -71,7 +73,8 @@ A release is reviewed against this file. `npm test` checks what code can check w
 ## Navigation and layout
 44. Phone first: 400 px wide, light and dark. It must also hold on a wide screen.
 45. Every screen has its own address and is one history entry. Back closes sheets first, never steps through filters or cards, and never leaves Desk by accident. A reload shows the same screen.
-46. In bb's Mac app nothing clickable lies in a drag area.
+46. In bb's Mac app nothing clickable lies in a drag area. Desk's own title bar moves the window over its whole width, on every screen.
+46a. The Mac's Back and Forward (and Cmd+[ and Cmd+], also from inside a card's drawing or a page) lead to the screen before and to the screen the user came back from. Forward is grey when there is none. Phone and browsers have neither.
 47. No microphone buttons and no notifications.
 
 ## Release

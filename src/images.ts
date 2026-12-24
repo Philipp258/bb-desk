@@ -2,8 +2,8 @@
 // inside the HTML (data:image/…;base64). Desk takes them out and keeps them beside the card, so the HTML stays small
 // and each picture is loaded on its own when the page shows.
 import { createHash } from "node:crypto";
-import { readFileSync, statSync } from "node:fs";
-import { isAbsolute, resolve } from "node:path";
+import { readFileSync, realpathSync, statSync } from "node:fs";
+import { isAbsolute, resolve, sep } from "node:path";
 
 export type TakenImage = { key: string; mime: string; data: Buffer };
 export const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
@@ -66,7 +66,7 @@ const blank = (s: { w: number; h: number } | null) => `data:image/svg+xml,%3Csvg
  * of the same size in its place. Web addresses stay. `strict`: a file that isn't there is an error (writing a card);
  * otherwise it is left as written (looking at a file).
  */
-export function takeImages(html: string, o: { dir?: string | null; strict?: boolean } = {}): { html: string; images: TakenImage[] } {
+export function takeImages(html: string, o: { dir?: string | null; strict?: boolean; /** Only pictures under this folder (a real path). */ within?: string } = {}): { html: string; images: TakenImage[] } {
   const images = new Map<string, TakenImage>();
   let total = 0;
   const out = html.replace(/<(?:img|image)\b(?:[^>"']|"[^"]*"|'[^']*')*>/gi, (tag) =>
@@ -86,6 +86,7 @@ export function takeImages(html: string, o: { dir?: string | null; strict?: bool
           p = resolve(o.dir, p);
         }
         try {
+          if (o.within && !realpathSync(p).startsWith(o.within + sep)) throw new Error(`it is outside ${o.within}`);
           const st = statSync(p);
           if (st.size > MAX_IMAGE_BYTES) throw new Error(`${Math.ceil(st.size / 1048576)} MB; at most ${MAX_IMAGE_BYTES / 1048576} MB each`);
           data = readFileSync(p);

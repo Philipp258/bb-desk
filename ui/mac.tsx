@@ -1,8 +1,8 @@
 // bb's Mac app draws no title bar: the window buttons lie on the page, and bb's own header is where the window is
 // moved (app-region: drag). Desk covers that header, so Desk has a title bar of its own there, above every screen
 // It holds Back too: the Mac app has no back gesture and
-// no browser button (the user's "there's no way to go back as well"). Phone and browsers: none of this exists.
-import { ChevronLeft } from "lucide-react";
+// no browser button. Phone and browsers: none of this exists.
+import { ChevronLeft, ChevronRight } from "lucide-react";
 import { useEffect, useState, useSyncExternalStore, type CSSProperties } from "react";
 
 type WindowState = { isFullScreen: boolean };
@@ -31,11 +31,13 @@ function useWindowFullScreen(): boolean {
   return full;
 }
 
-/** What Back does now, set by Desk (ui/Desk.tsx); null while there is nothing of Desk behind. */
-let back: (() => void) | null = null;
+/** What ‹ and › do now, set by Desk (ui/Desk.tsx); null while there is nothing of Desk behind or ahead. */
+type Moves = { back: (() => void) | null; forward: (() => void) | null };
+const NONE: Moves = { back: null, forward: null };
+let moves = NONE;
 const subs = new Set<() => void>();
-export function setMacBack(f: (() => void) | null) {
-  back = f;
+export function setMacMoves(m: Moves | null) {
+  moves = m ?? NONE;
   subs.forEach((s) => s());
 }
 const subscribe = (f: () => void) => {
@@ -54,24 +56,32 @@ export function NoDragBelow() {
   return isMacApp() ? <style>{`[class*="app-region:drag"]{-webkit-app-region:no-drag!important;app-region:no-drag!important}`}</style> : null;
 }
 
-/** Room for the window buttons, the place to move the window, and Back. In full screen only while there is a Back. */
+const MOVE = "flex h-8 w-10 items-center justify-center rounded-lg hover:bg-accent disabled:opacity-30 disabled:hover:bg-transparent";
+
+/** Room for the window buttons, the place to move the window, Back and Forward. In full screen only while there is one of them. */
 export function MacTitleBar() {
   const full = useWindowFullScreen();
-  const go = useSyncExternalStore(subscribe, () => back);
-  if (!isMacApp() || (full && !go)) return null;
+  const { back, forward } = useSyncExternalStore(subscribe, () => moves);
+  if (!isMacApp() || (full && !back && !forward)) return null;
   return (
     <div
       data-desk-titlebar=""
       className="flex shrink-0 select-none items-center border-b bg-background"
       style={{
         ...DRAG,
+        // Drawn on top but last in the page: the later area wins, and a scrolled chat reaches invisibly up under the bar
+        // (drag areas aren't clipped), which took the window's handle away.
+        order: -1,
         // bb's own measures; the buttons keep their size when bb is zoomed out, so the height never goes below them.
         height: full ? 36 : "max(var(--bb-window-title-bar-height, 44px), calc(32px / var(--bb-zoom, 1)))",
         paddingLeft: full ? 8 : "var(--bb-macos-traffic-light-reserve, 89px)",
       }}
     >
-      <button type="button" aria-label="Back" title="Back" disabled={!go} onClick={() => go?.()} style={NO_DRAG} className="flex h-8 w-10 items-center justify-center rounded-lg hover:bg-accent disabled:opacity-30 disabled:hover:bg-transparent">
+      <button type="button" aria-label="Back" title="Back" disabled={!back} onClick={() => back?.()} style={NO_DRAG} className={MOVE}>
         <ChevronLeft className="size-5" />
+      </button>
+      <button type="button" aria-label="Forward" title="Forward" disabled={!forward} onClick={() => forward?.()} style={NO_DRAG} className={MOVE}>
+        <ChevronRight className="size-5" />
       </button>
     </div>
   );

@@ -190,10 +190,10 @@ export function withFullScreen<P extends object>(Panel: ComponentType<P>): Compo
           {createPortal(
             <>
               <NoDragBelow />
-              <MacTitleBar />
               <div className="relative flex min-h-0 flex-1 flex-col">
                 <Panel {...props} />
               </div>
+              <MacTitleBar />
             </>,
             target,
           )}

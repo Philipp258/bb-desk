@@ -1,12 +1,14 @@
 // One knowledge file as a readable page: Back, its title, where it lives and when it changed, then the text
 // rendered with bb's Markdown (front matter shown as a short line, not as raw YAML).
 import { Markdown } from "@get-bb/plugin-sdk/app";
-import { ChevronLeft } from "lucide-react";
+import { ChevronLeft, Info } from "lucide-react";
 import { startTransition, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ErrorLine, TITLE, when } from "../bits.js";
 import { errText, useDeskRpc, withTimeout } from "../data.js";
+import { cn } from "../bits.js";
+import { PageView } from "./PageView.js";
 
-type FileView = { path: string; text: string; size: number; mtime: number; folder: string | null; /** What this text is, for one that isn't simply a file. */ note?: string; /** Shown as written (a program, a prompt). */ plain?: boolean; /** Not a file: put together by Desk. */ made?: boolean };
+type FileView = { path: string; text: string; size: number; mtime: number; folder: string | null; /** What this text is, for one that isn't simply a file. */ note?: string; /** Shown as written (a program, a prompt). */ plain?: boolean; /** Not a file: put together by Desk. */ made?: boolean; /** The HTML page this note opens as. */ page?: string; pageError?: string };
 
 /** Files opened during this visit: shown at once when opened again, and read again behind it. */
 const opened = new Map<string, FileView>();
@@ -92,17 +94,30 @@ export function FilePage({ path, title, onBack, onOpen }: { path: string; title:
     else if (to.kind === "file" && onOpen) onOpen({ path: to.path, title: to.title });
     else setLinkNote(`This link can't be opened in Desk: ${href}`);
   };
+  const page = file?.page && !file.pageError ? file.page : null;
+  const [about, setAbout] = useState(false);
   return (
     <div className="absolute inset-0 flex flex-col bg-background">
       <div className="flex h-12 shrink-0 items-center gap-1 border-b px-1.5">
         <button type="button" onClick={onBack} className="flex h-10 items-center gap-0.5 rounded-full pl-1 pr-3 text-sm hover:bg-accent">
           <ChevronLeft className="size-5" /> Knowledge
         </button>
+        {page ? (
+          <>
+            <span className="min-w-0 flex-1 truncate text-[15px] font-medium">{title}</span>
+            <button type="button" onClick={() => setAbout(!about)} aria-expanded={about} aria-label="The note about this page" className={cn("flex size-10 shrink-0 items-center justify-center rounded-full hover:bg-accent", about && "bg-accent")}>
+              <Info className="size-5" />
+            </button>
+          </>
+        ) : null}
       </div>
-      <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+      {/* Stays loaded under the note, so what the user has set on it is kept. */}
+      {page ? <PageView key={page} path={page} title={title} hidden={about} /> : null}
+      <div ref={scroller} className={cn("min-h-0 flex-1 overflow-y-auto overscroll-contain", page && !about && "hidden")}>
         <article className="mx-auto w-full max-w-2xl px-4 pb-10 pt-4">
           <h1 className={TITLE}>{title}</h1>
           {fm?.meta.description ? <p className="mt-1 text-sm text-muted-foreground">{fm.meta.description}</p> : null}
+          {file?.pageError ? <ErrorLine className="mt-3">This note's page can't be shown: {file.pageError}. Below is only the note.</ErrorLine> : null}
           {file?.note ? <p className="mt-1 text-sm text-muted-foreground">{file.note}</p> : null}
           {file ? (
             <div className="mt-1 text-xs text-muted-foreground">

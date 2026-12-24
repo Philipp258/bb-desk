@@ -18,7 +18,7 @@ Working with many agents means many chats, and what matters sinks in them. Desk 
 | **Inbox** | The cards waiting for you, one at a time: a find, a question, a draft, a result. Each starts with what it is about. Answer with a tap or in your own words, ask on the card, skip it, or put it aside for later. |
 | **Chat** | The chats, what works right now on top. The regular jobs and what the chats used are here too. |
 | **Tasks** | Everything being tracked, under topics: who has it (you or an agent), how urgent, where it stands. |
-| **Knowledge** | What your agents know and are told: your notes, their rules and skills, and what Claude Code and other plugins add. To read. |
+| **Knowledge** | What your agents know and are told: your notes, their rules and skills, and what Claude Code and other plugins add. To read. A note can also be an HTML page with drawings, buttons and scripts: put `name.html` beside the note and `page: name.html` in the note's header. It runs sealed off, without the internet. |
 | **Improve** | What went well and what went wrong (findings), the cases you made from it, and what was changed. |
 
 The ideas behind it, and a sketch of every screen: [agent-system](https://github.com/Philipp258/agent-system).

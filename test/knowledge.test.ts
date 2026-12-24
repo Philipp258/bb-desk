@@ -2,7 +2,8 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeEach, expect, it, vi } from "vitest";
-import { KnowledgeList, forgetSkills, knowledgeFile, knowledgeSearch, knowledgeTree, type KnowledgeRoots } from "../src/knowledge.js";
+import { refusal } from "../src/files.js";
+import { KnowledgeList, forgetSkills, knowledgeFile, knowledgePage, knowledgeSearch, knowledgeTree, type KnowledgeRoots } from "../src/knowledge.js";
 
 const d = mkdtempSync(join(tmpdir(), "know-"));
 for (const x of ["mem/areas", "skills/own", "chief", "bbskills/one", "out"]) mkdirSync(join(d, x), { recursive: true });
@@ -75,4 +76,49 @@ it("a list with an error is read again at the next opening, not answered from me
 it("lists the notes once when the chief's memory folder is a link to them", async () => {
   symlinkSync(join(d, "mem"), join(d, "linked"));
   expect((await knowledgeTree({ ...roots(), chiefMemoryDir: join(d, "linked") })).folders.map((f) => f.name)).toEqual(["areas"]);
+});
+
+it("a note with an HTML page is one entry; a missing page, a page without a note and one outside the notes are said", async () => {
+  const w = (f: string, t: string) => writeFileSync(join(d, "mem/areas", f), t);
+  w("p.md", "---\ntitle: P\npage: p.html\n---\n\n# P\n\nabout pears\n");
+  w("p.html", "<title>Page P</title><script>apples()</script><img src=\"../../out/i.png\"><img src=\"i.png\">");
+  const png = Buffer.concat([Buffer.from("89504e470d0a1a0a0000000d49484452", "hex"), Buffer.alloc(3000)]);
+  writeFileSync(join(d, "out/i.png"), png);
+  writeFileSync(join(d, "mem/areas/i.png"), Buffer.concat([png, Buffer.from("x")]));
+  let t = await knowledgeTree(roots());
+  const row = () => t.folders.find((f) => f.name === "areas")!.files;
+  expect(row().map((f) => [f.title, f.page && f.page.split("/").pop()])).toEqual([["P", "p.html"], ["T", undefined]]);
+  expect(t.errors).toEqual([]);
+  expect((await knowledgeFile(roots(), join(d, "mem/areas/p.md"))).page).toBe(join(d, "mem/areas/p.html"));
+  const page = await knowledgePage(roots(), join(d, "mem/areas/p.html"));
+  expect(page.text).toContain("apples()");
+  expect(Object.keys(page.images!)).toHaveLength(1); // the one outside the notes is not read
+  const list = new KnowledgeList(() => roots(), () => {});
+  expect((await list.entry(join(d, "mem/areas/p.html")))!.path).toBe(join(d, "mem/areas/p.md"));
+  expect(await list.entry(join(d, "mem/areas/none.md"))).toBeNull();
+  expect((await knowledgeSearch(t, "pears")).hits.map((h) => h.page)).toEqual(["ok"]);
+  expect((await knowledgeSearch(t, "apples")).hits).toEqual([]); // the code of a page isn't searched
+  w("q.html", "<title>Lone &amp; page</title>");
+  rmSync(join(d, "mem/areas/p.html"));
+  symlinkSync(join(d, "out"), join(d, "mem/areas/away"));
+  writeFileSync(join(d, "out/o.html"), "x");
+  w("o.md", "---\npage: away/o.html\n---\n# O\n");
+  t = await knowledgeTree(roots());
+  expect(row().map((f) => [f.title, !!f.pageError])).toEqual([["Lone & page", false], ["O", true], ["P", true], ["T", false]]);
+  expect(t.errors.join("\n")).toMatch(/“P”[^\n]*isn't there any more/);
+  expect(t.errors.join("\n")).toMatch(/“O”[^\n]*outside the notes/);
+  expect(t.errors.join("\n")).toMatch(/q\.html has no note/);
+  expect((await knowledgeFile(roots(), join(d, "mem/areas/p.md"))).pageError).toMatch(/isn't there/);
+  await expect(knowledgePage(roots(), join(d, "out/o.html"))).rejects.toThrow("outside the notes");
+  expect((await knowledgeFile(roots(), join(d, "mem/areas/q.html"))).text).toBe("");
+  for (const f of ["p.md", "q.html", "o.md", "away", "i.png"]) rmSync(join(d, "mem/areas", f));
+});
+
+it("a page opens wherever the notes folder is, but nothing beside it and no secrets", () => {
+  expect(refusal("/data/notes/projects/tent.html")).toMatch(/outside/);
+  expect(refusal("/data/notes/projects/tent.html", "/data/notes")).toBeNull();
+  expect(refusal("/data/.notes/tent.html", "/data/.notes")).toBeNull();
+  expect(refusal("/data/notes-old/tent.html", "/data/notes")).toMatch(/outside/);
+  expect(refusal("/data/notes/secrets/x.html", "/data/notes")).toMatch(/passwords/);
+  expect(refusal("/data/notes/.git/x.html", "/data/notes")).toMatch(/hidden/);
 });

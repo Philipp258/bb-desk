@@ -123,6 +123,7 @@ export function noteEntry(l: Loc) {
   for (const k of Object.keys(h)) if (Number(k) > i) delete h[k];
   h[String(i)] = locKey(l);
   writeHist(h);
+  noteAhead(i, l);
 }
 
 /** Notes what entry `i` shows (the "press back again" entry, written by replacing the current one). */
@@ -143,7 +144,51 @@ export function noteArrival(l: Loc) {
   const h = readHist();
   if (h[String(i)] !== locKey(l)) delete h[String(i - 1)];
   writeHist(h);
+  forgetAhead(); // where bb went meanwhile isn't known
   noteEntry(l);
+}
+
+// What lies ahead after going back, for the Mac's › (ui/mac.tsx). The browser doesn't tell, so each entry is noted with
+// bb's key for it: a known key means the user came back to that entry (what is above it is still there), a new key at the same
+// or a lower number that it was replaced or not noted yet (still there too), anything else is a new screen, which ends what was ahead.
+const AHEAD_KEY = "desk:ahead";
+type Ahead = { at: number | null; entries: Record<string, [loc: string, key: string]> };
+function readAhead(): Ahead {
+  try {
+    const v = JSON.parse(window.sessionStorage.getItem(AHEAD_KEY) ?? "null") as Ahead | null;
+    if (v && typeof v.entries === "object") return v;
+  } catch {
+    /* storage blocked: › stays grey */
+  }
+  return { at: null, entries: {} };
+}
+function writeAhead(a: Ahead) {
+  try {
+    window.sessionStorage.setItem(AHEAD_KEY, JSON.stringify(a));
+  } catch {
+    /* as above */
+  }
+}
+const entryKey = () => String((window.history.state as { key?: unknown } | null)?.key ?? "");
+function noteAhead(i: number, l: Loc) {
+  const a = readAhead();
+  const key = entryKey();
+  // `at` may still be the entry the user came back from: bb's router can draw the screen before the listener below runs.
+  const same = a.entries[i]?.[1] === key || (a.at !== null && i <= a.at);
+  if (!same) for (const k of Object.keys(a.entries)) if (Number(k) > i) delete a.entries[k];
+  a.entries[i] = [locKey(l), key];
+  writeAhead({ at: i, entries: a.entries });
+}
+export const forgetAhead = () => writeAhead({ at: null, entries: {} });
+if (typeof window !== "undefined") window.addEventListener("popstate", () => writeAhead({ ...readAhead(), at: historyIndex() }));
+
+/** The Desk screen one entry ahead, or null: nothing there, not Desk's, or only a closed sheet. */
+export function entryAhead(): Loc | null {
+  const i = historyIndex();
+  const a = readAhead();
+  if (i === null || a.at !== i) return null;
+  const l = a.entries[i + 1] ? keyLoc(a.entries[i + 1]![0]) : null;
+  return l && !isGuard(l) && !l.overlay ? l : null;
 }
 
 /** The Desk location `n` entries back, if that entry is Desk's (and every entry between is too); else null. */

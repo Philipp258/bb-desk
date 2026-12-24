@@ -2,7 +2,7 @@
 // chief's rules), the notes by folder (folders fold open), the skills, and a search. A file opens as a readable
 // page with Back; the list keeps its place underneath. Read errors show in red where they happen.
 import { Markdown } from "@get-bb/plugin-sdk/app";
-import { BookOpen, ChevronDown, ChevronRight, Folder, RefreshCw, Search, Sparkles, Star, X } from "lucide-react";
+import { BookOpen, ChevronDown, ChevronRight, Folder, PanelsTopLeft, RefreshCw, Search, Sparkles, Star, X } from "lucide-react";
 import { startTransition, useEffect, useRef, useState } from "react";
 import type { KFile } from "../../src/views";
 import { cn, ErrorLine } from "../bits.js";
@@ -15,7 +15,7 @@ import { humanName, plainLine, snippet } from "../knowledge/plain.js";
 /** A skill's file title is its kebab-case name ("chief-of-staff", "calendar"): shown in words. */
 const readableTitle = (t: string) => (/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(t) ? humanName(t) : t);
 
-type Hit = { path: string; title: string; lines: string[] };
+type Hit = { path: string; title: string; lines: string[]; page?: "ok" | "broken" };
 
 export function Knowledge() {
   const tree = useTree();
@@ -63,7 +63,7 @@ export function Knowledge() {
           ) : null}
           {t?.errors.length ? (
             <ErrorLine className="mx-4 my-2">
-              <div className="font-medium">{t.errors.length === 1 ? "One thing couldn't be read:" : `${t.errors.length} things couldn't be read:`}</div>
+              <div className="font-medium">{t.errors.length === 1 ? "One thing isn't right here:" : `${t.errors.length} things aren't right here:`}</div>
               <ul className="mt-1 list-disc space-y-0.5 pl-4 text-xs">
                 {t.errors.map((e, k) => (
                   <li key={k} className="break-words">
@@ -193,8 +193,18 @@ function FileRow({ f, icon, indent, wrap, onOpen }: { f: KFile; icon?: React.Rea
         <span className="block truncate text-[15px]">{f.title}</span>
         {f.sub && wrap ? <span className="block text-xs text-muted-foreground">{f.sub}</span> : null}
       </span>
+      {f.page ? <PageSign broken={!!f.pageError} /> : null}
       <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
     </button>
+  );
+}
+
+/** Says that an entry opens as a page (drawings, buttons), not as text. */
+function PageSign({ broken }: { broken?: boolean }) {
+  return (
+    <span className={cn("flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-xs", broken ? "border-destructive/40 text-destructive" : "text-muted-foreground")}>
+      <PanelsTopLeft className="size-3" /> {broken ? "Page missing" : "Page"}
+    </span>
   );
 }
 
@@ -248,6 +258,7 @@ function SearchResults({ q, onOpen }: { q: string; onOpen: (h: Hit) => void }) {
                       </span>
                     ))}
                   </span>
+                  {h.page ? <PageSign broken={h.page === "broken"} /> : null}
                   <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
                 </button>
               ))}

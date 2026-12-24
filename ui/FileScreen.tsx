@@ -12,16 +12,18 @@ import { frameDocument, frameResult, frameThemeMessage, readFrameLinkRequest } f
 import { IMAGE_SCRIPT, serveImages } from "./page/images.js";
 import { appFontCss, useFrameTheme } from "./page/theme.js";
 
-export function FileScreen({ path, onBack }: { path: string; onBack: () => void }) {
+export function FileScreen({ path, onBack, onKnowledge }: { path: string; onBack: () => void; onKnowledge: (f: { path: string; title: string }) => void }) {
   const rpc = useDeskRpc();
   const [file, setFile] = useState<HostFile | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const toKnowledge = useRef(onKnowledge);
+  toKnowledge.current = onKnowledge;
   const load = useCallback(() => {
     let gone = false;
     setError(null);
     setFile(null);
     withTimeout(rpc.call("hostFile", { path }) as Promise<HostFile>, 60_000, "reading the file")
-      .then((f) => !gone && setFile(f))
+      .then((f) => !gone && (f.knowledge ? toKnowledge.current(f.knowledge) : setFile(f)))
       .catch((e) => !gone && setError(errText(e)));
     return () => {
       gone = true;

@@ -3,15 +3,16 @@
 // A problem bar at the top says when something failed (open problems from the server, or the server unreachable).
 import { useBbNavigate, useRealtimeConnectionState, type PluginNavPanelProps } from "@get-bb/plugin-sdk/app";
 import { recoverableLazy } from "./recover.js";
-import { setMacBack } from "./mac.js";
+import { isMacApp, setMacMoves } from "./mac.js";
 import { nameOnHover } from "./mouse.js";
+import { onFrameHistoryKey } from "./page/frame.js";
 import { AlertTriangle, BookOpen, Inbox as InboxIcon, ListChecks, Maximize2, MessageCircle, PanelLeft, Sprout } from "lucide-react";
 import { enterFullScreen, exitFullScreen, takeRedraw, useCanFullScreen, useFullScreen } from "./full.js";
 import { Component, Suspense, useCallback, useEffect, useMemo, useState, useRef, type ErrorInfo, type ReactNode } from "react";
 import { cn, when } from "./bits.js";
 import { readAhead } from "./knowledge/tree.js";
 import { NavContext, useNav, useDeskRpc, useLive, errText, type DeskNav, isNetworkError } from "./data.js";
-import { LEAVE_WINDOW_MS, entryBack, guardBehind, guardOf, historyIndex, isGuard, loc, locKey, locPath, locSearch, noteArrival, noteAt, noteEntry, nothingBehind, parseLoc, realOf, stepsBackTo, withoutOverlay, type Loc, type Tab } from "./route.js";
+import { LEAVE_WINDOW_MS, entryAhead, entryBack, guardBehind, guardOf, historyIndex, isGuard, loc, locKey, locPath, locSearch, noteArrival, noteAt, noteEntry, nothingBehind, parseLoc, realOf, stepsBackTo, withoutOverlay, type Loc, type Tab } from "./route.js";
 import { FileScreen } from "./FileScreen.js";
 import { UsageTitle } from "./usage/words.js";
 import type { Overview } from "../src/views";
@@ -87,9 +88,14 @@ export function DeskApp({ subPath, experimental_search }: PluginNavPanelProps) {
   /** The last screen shown (not the "press back again" entry). On that entry the tabs keep showing it, so landing
    * there never changes what is on screen (the card the user moved to, the filter, the task). */
   const lastShown = useRef<Loc | null>(null);
-  const here: Loc = onGuard ? (lastShown.current ?? realOf(raw)) : raw;
-  if (!onGuard) lastShown.current = withoutOverlay(raw);
+  /** Shown while upKeepingForward moves through the history under it. */
+  const holding = useRef<Loc | null>(null);
+  const rawNow = useRef(rawKey);
+  rawNow.current = rawKey;
+  const here: Loc = holding.current ?? (onGuard ? (lastShown.current ?? realOf(raw)) : raw);
+  if (!onGuard && !holding.current) lastShown.current = withoutOverlay(raw);
   const hereKey = locKey(here);
+  const [moved, setMoved] = useState(0);
   const tab = here.tab;
 
   // bb refusing a move (it throws) is said in the Problems bar with bb's words, never a tap that silently does nothing.
@@ -188,7 +194,8 @@ export function DeskApp({ subPath, experimental_search }: PluginNavPanelProps) {
     const firstRun = !noteRan.current;
     noteRan.current = true;
     if (!parsed || onGuard || firstRun) return;
-    noteEntry(here);
+    noteEntry(holding.current ? raw : here);
+    if (holding.current) return;
     saveTab(tab);
     if (backing.current !== null) {
       window.clearTimeout(backing.current);
@@ -203,12 +210,50 @@ export function DeskApp({ subPath, experimental_search }: PluginNavPanelProps) {
   const [seen, setSeen] = useState<Set<Tab>>(() => new Set([tab]));
   if (!seen.has(tab)) setSeen(new Set([...seen, tab]));
 
-  /** Goes `n` entries back in the browser's history; repeated taps while it is under way do nothing. */
+  /** Goes `n` entries back in the browser's history (-1: forward); repeated taps while it is under way do nothing. */
   const historyBack = useCallback((n: number) => {
     if (backing.current !== null) return;
     backing.current = window.setTimeout(() => (backing.current = null), BACK_SETTLE_MS);
     window.history.go(-n);
   }, []);
+
+  /**
+   * On the Mac, up a level puts the screen being left ahead in the browser's history, so › and Cmd+] lead back to it: this
+   * entry becomes the screen above, the screen left is put on top, then one back. One after the other, each once the one
+   * before is drawn (bb notes its own history then, and Cmd+[ goes by it); on screen is the screen above all the while.
+   */
+  const upKeepingForward = useCallback((above: Loc) => {
+    const left = withoutOverlay(here);
+    if (historyIndex() === null || locKey(left) === locKey(above)) return go(above, { replace: true });
+    const drawn = async (l: Loc) => {
+      for (const from = Date.now(); rawNow.current !== locKey(l); ) {
+        if (Date.now() - from > BACK_SETTLE_MS) throw new Error(`${locPath(l)} wasn't drawn`);
+        await new Promise((r) => window.setTimeout(r, 10));
+      }
+      await new Promise((r) => window.setTimeout(r, 30));
+    };
+    void (async () => {
+      const busy = window.setTimeout(() => {}, 0);
+      backing.current = busy;
+      holding.current = above;
+      try {
+        go(above, { replace: true });
+        await drawn(above);
+        go(left);
+        await drawn(left);
+        window.history.back();
+        await drawn(above);
+      } catch (e) {
+        console.error("Desk: › won't lead back to the screen left", e);
+        if (rawNow.current !== locKey(above)) go(above, { replace: true });
+      } finally {
+        holding.current = null;
+        if (backing.current === busy) backing.current = null;
+        setMoved((n) => n + 1);
+      }
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [go, hereKey]);
 
   /** Where the on-screen ‹ leads: the entry behind, if it is Desk's and in this tab; else `fallback` (the screen above). */
   const backTarget = useCallback((fallback: Loc): Loc => {
@@ -280,6 +325,7 @@ export function DeskApp({ subPath, experimental_search }: PluginNavPanelProps) {
         lastUp.current = Date.now();
         const prev = entryBack(1);
         if (prev && prev.tab === tab) historyBack(1);
+        else if (isMacApp()) upKeepingForward(fallback);
         else go(fallback, { replace: true });
       },
       overlay: here.overlay,
@@ -315,13 +361,28 @@ export function DeskApp({ subPath, experimental_search }: PluginNavPanelProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hereKey, go, historyBack, backTarget, width, overview.data?.chief]);
 
-  // The Mac app's Back (ui/mac.tsx) is the phone's back: one entry back in the browser's history, while that is Desk's.
-  const canBack = !!entryBack(1);
+  // The Mac app's ‹ and › (ui/mac.tsx) are the browser's back and forward, one entry, while that entry is Desk's. bb's own
+  // Cmd+[ and Cmd+] do the same; Cmd+] is held back while › is grey (it would open a closed sheet, say).
   useEffect(() => {
-    setMacBack(canBack ? () => historyBack(1) : null);
-    return () => setMacBack(null);
-  }, [canBack, historyBack, rawKey]);
+    if (!isMacApp() || holding.current) return;
+    const ahead = !!entryAhead();
+    setMacMoves({ back: entryBack(1) ? () => historyBack(1) : null, forward: ahead ? () => historyBack(-1) : null });
+    const hold = (e: KeyboardEvent) => {
+      if (ahead || !e.metaKey || (e.key !== "]" && e.code !== "BracketRight")) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+    };
+    window.addEventListener("keydown", hold, true);
+    return () => {
+      window.removeEventListener("keydown", hold, true);
+      setMacMoves(null);
+    };
+  }, [historyBack, rawKey, moved]);
 
+  useEffect(() => {
+    window.addEventListener("message", onFrameHistoryKey);
+    return () => window.removeEventListener("message", onFrameHistoryKey);
+  }, []);
   // On a computer, Escape closes a sheet or menu, like back on the phone.
   const closeRef = useRef(nav.closeOverlay);
   closeRef.current = nav.closeOverlay;
@@ -392,6 +453,7 @@ export function DeskApp({ subPath, experimental_search }: PluginNavPanelProps) {
             <FileScreen
               key={here.params.file}
               path={here.params.file}
+              onKnowledge={(f) => go(loc("knowledge", f.path.split("/").filter(Boolean), { t: f.title }), { replace: true })}
               onBack={() => {
                 const { file: _file, ...params } = here.params;
                 nav.up({ ...withoutOverlay(here), params });

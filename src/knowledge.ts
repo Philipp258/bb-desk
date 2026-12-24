@@ -1,7 +1,8 @@
 // Knowledge, read only: the user's profile and the chief's rules ("always in mind"), the notes by folder, and their skills.
 // Only files under the configured folders can be read (paths are checked after resolving links).
-import { readdir, readFile, realpath, stat } from "node:fs/promises";
-import { basename, dirname, join, relative, sep } from "node:path";
+import { open, readdir, readFile, realpath, stat } from "node:fs/promises";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
+import { hostFile, type HostFile } from "./files.js";
 import type { Instructions } from "./instructions.js";
 
 /** A skill agents are given, as bb lists it (bb skill list: its SKILL.md and where it comes from). */
@@ -17,7 +18,9 @@ export type KnowledgeRoots = {
   /** What agents are told besides: add-ons, hooks, jobs, project rules (masked texts, src/instructions.ts). */
   instructions?: Instructions;
 };
-export type KFile = { path: string; title: string; sub?: string; size: number; mtime: number };
+/** `page`: the HTML page this entry opens as (named in the note's header, `page: name.html`, beside the note); an HTML file no
+ * note names is an entry of its own. `pageError`: why it can't be shown. */
+export type KFile = { path: string; title: string; sub?: string; size: number; mtime: number; page?: string; pageError?: string };
 export type KSkill = { name: string; title: string; sub?: string; path: string; files: KFile[] };
 export type KTree = {
   always: KFile[];
@@ -36,12 +39,13 @@ export type KTree = {
 const MAX_FILE = 2 * 1024 * 1024;
 
 /** The first "# heading" (or the front matter's name), else the file name. */
-function titleOf(text: string, file: string): { title: string; sub?: string } {
+function titleOf(text: string, file: string): { title: string; sub?: string; page?: string } {
   const fm = /^---\n([\s\S]*?)\n---/.exec(text);
   const name = fm ? /^name:\s*(.+)$/m.exec(fm[1]!)?.[1]?.trim() : undefined;
   const desc = fm ? /^description:\s*(.+)$/m.exec(fm[1]!)?.[1]?.trim() : undefined;
   const h = /^#\s+(.+)$/m.exec(text)?.[1]?.trim();
-  return { title: name ?? h ?? basename(file, ".md"), ...(desc ? { sub: desc.slice(0, 200) } : {}) };
+  const page = fm ? /^page:[ \t]*(.+)$/m.exec(fm[1]!)?.[1]?.trim().replace(/^(["'])(.*)\1$/, "$2") : undefined;
+  return { title: name ?? h ?? basename(file, ".md"), ...(desc ? { sub: desc.slice(0, 200) } : {}), ...(page ? { page: resolve(dirname(file), page) } : {}) };
 }
 
 /** Each file's line in the list, kept while the file is unchanged, so only changed files are read again. */
@@ -52,20 +56,63 @@ async function fileInfo(path: string): Promise<KFile> {
   if (kept && kept.mtime === st.mtimeMs && kept.size === st.size) return kept;
   const head = (await readFile(path, "utf8")).slice(0, 4000);
   const t = titleOf(head, path);
-  const info: KFile = { path, title: t.title, ...(t.sub ? { sub: t.sub } : {}), size: st.size, mtime: st.mtimeMs };
+  const info: KFile = { path, title: t.title, ...(t.sub ? { sub: t.sub } : {}), ...(t.page ? { page: t.page } : {}), size: st.size, mtime: st.mtimeMs };
   if (infoCache.size > 5000) infoCache.clear();
   infoCache.set(path, info);
   return info;
 }
 
-async function walk(dir: string, out: string[], depth = 0) {
+async function walk(dir: string, out: string[], depth = 0, ext = /\.md$/) {
   if (depth > 6) return;
   for (const e of await readdir(dir, { withFileTypes: true })) {
     if (e.name.startsWith(".")) continue;
     const p = join(dir, e.name);
-    if (e.isDirectory()) await walk(p, out, depth + 1);
-    else if (e.isFile() && e.name.endsWith(".md")) out.push(p);
+    if (e.isDirectory()) await walk(p, out, depth + 1, ext);
+    else if (e.isFile() && ext.test(e.name)) out.push(p);
   }
+}
+
+const HTML = /\.html?$/i;
+/** Why a note's page can't be shown, or null. */
+async function pageProblem(r: KnowledgeRoots, page: string): Promise<string | null> {
+  if (!HTML.test(page)) return `${basename(page)} isn't an HTML file`;
+  const real = await realpath(page).catch((e: NodeJS.ErrnoException) => e);
+  if (typeof real !== "string") return real.code === "ENOENT" ? `${basename(page)} isn't there any more (moved, renamed or deleted)` : real.message;
+  const top = await realpath(r.memoryDir).catch(() => r.memoryDir);
+  if (!real.startsWith(top + sep)) return `${basename(page)} lies outside the notes`;
+  return null;
+}
+/** An HTML file among the notes that no note names: shown all the same, under its own title. */
+async function loosePage(path: string): Promise<KFile> {
+  const f = await open(path);
+  try {
+    const st = await f.stat();
+    const head = (await f.read(Buffer.alloc(8192), 0, 8192, 0)).buffer.toString("utf8");
+    const title = /<title[^>]*>([^<]+)</i.exec(head)?.[1]?.replace(/&amp;/g, "&").trim();
+    return { path, title: title || basename(path).replace(HTML, ""), size: st.size, mtime: st.mtimeMs, page: path };
+  } finally {
+    await f.close();
+  }
+}
+/** The notes' entries with their pages checked, plus the pages without a note. What is broken is said in `errors`. */
+async function withPages(r: KnowledgeRoots, files: KFile[], html: string[], named: Set<string>, errors: string[]): Promise<KFile[]> {
+  const out = await Promise.all(files.map(async (f): Promise<KFile> => {
+    if (!f.page) return f;
+    const pageError = await pageProblem(r, f.page);
+    if (!pageError) return f;
+    errors.push(`The page of the note “${f.title}” (${relative(r.memoryDir, f.path)}) can't be shown: ${pageError}.`);
+    return { ...f, pageError };
+  }));
+  for (const p of html) {
+    if (named.has(p)) continue;
+    try {
+      out.push(await loosePage(p));
+      errors.push(`The page ${relative(r.memoryDir, p)} has no note, so agents don't find it.`);
+    } catch (e) {
+      errors.push(`${p}: ${(e as Error).message}`);
+    }
+  }
+  return out;
 }
 
 export async function knowledgeTree(r: KnowledgeRoots, fresh = false): Promise<KTree> {
@@ -90,24 +137,26 @@ export async function knowledgeTree(r: KnowledgeRoots, fresh = false): Promise<K
   }
   const folders: KTree["folders"] = [];
   try {
+    const all: { name: string; files: KFile[]; html: string[] }[] = [];
     // Notes at the top of the notes folder (besides the profile, which is "About you").
-    const top = (await readdir(r.memoryDir, { withFileTypes: true })).filter((e) => e.isFile() && e.name.endsWith(".md") && e.name !== "profile.md" && !e.name.startsWith("."));
-    if (top.length) {
+    const inTop = (await readdir(r.memoryDir, { withFileTypes: true })).filter((e) => e.isFile() && !e.name.startsWith("."));
+    const top = inTop.filter((e) => e.name.endsWith(".md") && e.name !== "profile.md");
+    const topHtml = inTop.filter((e) => HTML.test(e.name)).map((e) => join(r.memoryDir, e.name));
+    if (top.length || topHtml.length) {
       const files = await Promise.all(top.map((e) => fileInfo(join(r.memoryDir, e.name)).catch((x) => (errors.push(`${e.name}: ${(x as Error).message}`), null))));
-      folders.push({ name: "At the top of the notes", files: files.filter((f): f is KFile => !!f).sort((a, b) => a.title.localeCompare(b.title)) });
+      all.push({ name: "At the top of the notes", files: files.filter((f): f is KFile => !!f), html: topHtml });
     }
-  } catch {
-    /* said below, where the folder is read */
-  }
-  try {
     for (const e of (await readdir(r.memoryDir, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))) {
       if (!e.isDirectory() || e.name.startsWith(".")) continue;
       const paths: string[] = [];
-      await walk(join(r.memoryDir, e.name), paths);
-      if (!paths.length) continue;
-      const files = await Promise.all(paths.map((p) => fileInfo(p).catch((x) => (errors.push(`${p}: ${(x as Error).message}`), null))));
-      folders.push({ name: e.name, files: files.filter((f): f is KFile => !!f).sort((a, b) => a.title.localeCompare(b.title)) });
+      await walk(join(r.memoryDir, e.name), paths, 0, /\.(md|html?)$/i);
+      const [html, notes] = [paths.filter((p) => HTML.test(p)), paths.filter((p) => p.endsWith(".md"))];
+      if (!html.length && !notes.length) continue;
+      const files = await Promise.all(notes.map((p) => fileInfo(p).catch((x) => (errors.push(`${p}: ${(x as Error).message}`), null))));
+      all.push({ name: e.name, files: files.filter((f): f is KFile => !!f), html });
     }
+    const named = new Set(all.flatMap((f) => f.files.flatMap((x) => x.page ?? [])));
+    for (const f of all) folders.push({ name: f.name, files: (await withPages(r, f.files, f.html, named, errors)).sort((a, b) => a.title.localeCompare(b.title)) });
   } catch (e) {
     if (!isMissing(e)) errors.push(`The notes folder (${r.memoryDir}) couldn't be read: ${(e as Error).message}`);
   }
@@ -170,6 +219,11 @@ export class KnowledgeList {
       return this.kept.tree;
     })().finally(() => (this.running = null));
     return this.running;
+  }
+
+  /** Where Knowledge shows this file (knowledgeEntry): from the list at hand; only a file it doesn't have is looked for anew. */
+  async entry(path: string) {
+    return (this.kept && knowledgeEntry(this.kept.tree, path)) || knowledgeEntry(await this.build(), path);
   }
 
   /** `fresh`: the user asked to read again, so the files are read after this moment and waited for. */
@@ -296,9 +350,29 @@ export async function knowledgeFile(r: KnowledgeRoots, path: string) {
   }
   const st = await stat(real);
   if (!st.isFile()) throw new Error(`${path} isn't a file.`);
+  // A page without a note: only its page is shown, never its code as text.
+  if (HTML.test(real)) return { path, text: "", size: st.size, mtime: st.mtimeMs, folder: relative(r.memoryDir, real).split(sep)[0] ?? null, page: path, note: "This page has no note, so agents don't find it." };
   if (st.size > MAX_FILE) throw new Error(`${path} is ${Math.round(st.size / 1024)} KB, too big to show here (at most ${MAX_FILE / 1024 / 1024} MB).`);
+  const folder = relative(r.memoryDir, real).split(sep)[0] ?? null;
   const text = await readFile(real, "utf8");
-  return { path, text, size: st.size, mtime: st.mtimeMs, folder: relative(r.memoryDir, real).split(sep)[0] ?? null };
+  // A page belongs to a note, so only a file among the notes has one.
+  const page = folder?.startsWith("..") ? undefined : titleOf(text.slice(0, 4000), path).page;
+  const pageError = page ? await pageProblem(r, page) : null;
+  return { path, text, size: st.size, mtime: st.mtimeMs, folder, ...(page ? { page } : {}), ...(pageError ? { pageError } : {}) };
+}
+
+/** A page of the notes, to be drawn in its frame (ui/knowledge/PageView.tsx). Its pictures come only from the notes folder. */
+export async function knowledgePage(r: KnowledgeRoots, path: string): Promise<HostFile> {
+  const no = await pageProblem(r, path);
+  if (no) throw new Error(`${no}.`);
+  return hostFile(path, await realpath(r.memoryDir));
+}
+
+/** Where Knowledge shows a file somebody linked to: a note, or a page under its note. Null: not one of the notes. */
+export function knowledgeEntry(tree: KTree, path: string): { path: string; title: string } | null {
+  const files = [...tree.always, ...tree.folders.flatMap((f) => f.files)];
+  const f = files.find((x) => x.path === path) ?? files.find((x) => x.page === path && !x.pageError);
+  return f ? { path: f.path, title: f.title } : null;
 }
 
 /** Plain text search over the notes, the rules and the skills: file title and the matching lines. */
@@ -307,13 +381,13 @@ export async function knowledgeSearch(tree: KTree, q: string, told?: Instruction
   const seen = new Set<string>();
   const files = [...tree.always, ...tree.folders.flatMap((f) => f.files), ...tree.instructions.flatMap((f) => f.files), ...tree.skillGroups.flatMap((g) => g.skills.flatMap((k) => k.files.map((f, i) => (i === 0 ? { ...f, title: k.title } : { ...f, title: `${k.name}: ${f.title}` }))))].filter((f) => !seen.has(f.path) && seen.add(f.path));
   const needle = q.toLowerCase();
-  const hits: { path: string; title: string; lines: string[] }[] = [];
+  const hits: { path: string; title: string; lines: string[]; page?: "ok" | "broken" }[] = [];
   const errors = [...tree.errors];
-  const texts = await Promise.all(files.map((f) => docs.has(f.path) ? docs.get(f.path)! : readFile(f.path, "utf8").catch((e) => ((e as NodeJS.ErrnoException).code !== "ENOENT" && errors.push(`${f.path}: ${(e as Error).message}`), ""))));
+  const texts = await Promise.all(files.map((f) => HTML.test(f.path) ? "" : docs.has(f.path) ? docs.get(f.path)! : readFile(f.path, "utf8").catch((e) => ((e as NodeJS.ErrnoException).code !== "ENOENT" && errors.push(`${f.path}: ${(e as Error).message}`), ""))));
   for (const [i, f] of files.entries()) {
     const text = texts[i]!;
     const lines = text.split("\n").filter((l) => l.toLowerCase().includes(needle));
-    if (lines.length || f.title.toLowerCase().includes(needle)) hits.push({ path: f.path, title: f.title, lines: lines.slice(0, 3).map((l) => l.trim().slice(0, 200)) });
+    if (lines.length || f.title.toLowerCase().includes(needle)) hits.push({ path: f.path, title: f.title, lines: lines.slice(0, 3).map((l) => l.trim().slice(0, 200)), ...(f.page ? { page: f.pageError ? "broken" as const : "ok" as const } : {}) });
     if (hits.length >= 80) break;
   }
   return { q, hits, errors };

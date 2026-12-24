@@ -169,6 +169,18 @@ function rootRule(theme: FrameTheme): string {
   return `:root{color-scheme:${theme.appearance};${declarations}}`;
 }
 
+// The keyboard is in the frame after a click in it: Cmd+[ and Cmd+] are handed to bb, which goes back and forward.
+const KEYS_SCRIPT = `(function(){if(window.parent===window)return;window.addEventListener("keydown",function(e){if(!e.isTrusted||e.defaultPrevented||!(e.metaKey||e.ctrlKey)||(e.code!=="BracketLeft"&&e.code!=="BracketRight"&&e.key!=="["&&e.key!=="]"))return;e.preventDefault();window.parent.postMessage({jsonrpc:"2.0",method:"bb/history-key",params:{key:e.key,code:e.code,metaKey:e.metaKey,ctrlKey:e.ctrlKey,altKey:e.altKey,shiftKey:e.shiftKey}},"*");});})();`;
+/** The other end, once for Desk: the same key press again in bb's page, only from the frame in use. */
+export function onFrameHistoryKey(e: MessageEvent) {
+  const d = e.data as { method?: string; params?: KeyboardEventInit } | null;
+  const f = document.activeElement;
+  if (d?.method !== "bb/history-key" || !d.params || !(f instanceof HTMLIFrameElement) || e.source !== f.contentWindow) return;
+  const { key, code, metaKey, ctrlKey, altKey, shiftKey } = d.params;
+  if (!/^Bracket(Left|Right)$/.test(code ?? "") && key !== "[" && key !== "]") return;
+  f.dispatchEvent(new KeyboardEvent("keydown", { key, code, metaKey: !!metaKey, ctrlKey: !!ctrlKey, altKey: !!altKey, shiftKey: !!shiftKey, bubbles: true, cancelable: true }));
+}
+
 const BOOTSTRAP_SCRIPT = `(function(){var s=document.getElementById("bb-theme"),n=0;if(!s||window.parent===window)return;var b=${JSON.stringify(BASE_CSS)};function a(t){if(!t||typeof t!=="object"||!t.variables||typeof t.variables!=="object")return;var c=":root{color-scheme:"+(t.appearance==="light"?"light":"dark")+";";for(var k in t.variables){if(/^--[a-z0-9-]+$/.test(k))c+=k+":"+String(t.variables[k]).replace(/[;{}<>]/g,"")+";";}s.textContent=c+"}"+b;}window.addEventListener("message",function(e){var d=e.data,p=d&&d.params;if(e.source===window.parent&&d&&d.jsonrpc==="2.0"&&d.method===${JSON.stringify(HOST_CONTEXT_CHANGED_METHOD)}&&p&&p.styles)a({appearance:p.theme,variables:p.styles.variables});});document.addEventListener("click",function(e){var l=e.isTrusted?e.composedPath().find(function(t){return t&&t.matches&&t.matches("a[href]");}):null,u;if(!l)return;var r=l.getAttribute("href");if(r.charAt(0)==="#"){e.preventDefault();var q=r.slice(1),t;try{q=decodeURIComponent(q);}catch(x){}t=q?document.getElementById(q)||document.getElementsByName(q)[0]:document.body;if(t&&t.scrollIntoView)t.scrollIntoView({block:"start"});return;}try{u=new URL(r,document.baseURI);}catch(x){return;}e.preventDefault();if(!/^(https?|file):$/.test(u.protocol))return;window.parent.postMessage({jsonrpc:"2.0",id:"bb-link-"+(++n),method:${JSON.stringify(OPEN_LINK_METHOD)},params:{url:u.href}},"*");},true);var h,o,z=function(){var r=document.documentElement,v=Math.ceil(r.scrollHeight>r.clientHeight?r.scrollHeight:r.getBoundingClientRect().height);if(v===h)return;h=v;window.parent.postMessage({jsonrpc:"2.0",method:${JSON.stringify(SIZE_CHANGED_METHOD)},params:{height:v}},"*");};if(window.ResizeObserver){o=new ResizeObserver(z);o.observe(document.documentElement);}document.addEventListener("DOMContentLoaded",function(){if(o&&document.body)o.observe(document.body);z();});window.addEventListener("load",z);})();`;
 
 const attribute = (value: string) =>
@@ -180,11 +192,14 @@ export interface FrameDocumentOptions {
   fontCss?: string;
   /** Added for answer pages: a script that runs before the page's own (the bb.send bridge). */
   extraScript?: string;
+  /** A Content-Security-Policy, set before anything of the page. */
+  csp?: string;
 }
 
 function headMarkup(scan: string, options: FrameDocumentOptions): string {
   const fonts = (options.fontCss ?? "").replace(/<\/?style/gi, "");
   return [
+    options.csp ? `<meta http-equiv="Content-Security-Policy" content="${attribute(options.csp)}">` : "",
     /<meta\s[^>]*charset/i.test(scan.slice(0, 4096))
       ? ""
       : '<meta charset="utf-8">',
@@ -195,6 +210,7 @@ function headMarkup(scan: string, options: FrameDocumentOptions): string {
     fonts.length > 0 ? `<style>${fonts}</style>` : "",
     `<style id="bb-theme">${rootRule(options.theme)}${BASE_CSS}</style>`,
     `<script>${BOOTSTRAP_SCRIPT}</script>`,
+    `<script>${KEYS_SCRIPT}</script>`,
     options.extraScript ? `<script>${options.extraScript}</script>` : "",
   ].join("");
 }
