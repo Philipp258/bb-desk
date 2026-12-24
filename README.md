@@ -69,7 +69,7 @@ Everything is in a database in bb's data folder (`plugins/desk/data.db`). It rea
 
 ## Known limits
 
-- Built and used daily by one person, on Linux with Claude Code, on Android (Chrome-based browser) and in bb's Mac app. Other providers and browsers aren't tried.
+- Built and used daily by one person, on Linux with Claude Code, on Android (Chrome-based browser) and in bb's Mac app. With bb itself on a Mac it was tried once: all tests, and the screens in Safari's engine and Chromium, without an agent signed in. Other providers and browsers aren't tried.
 - English only.
 - Usage counts Claude Code and Grok Build. Chats with other agents are named there as not counted.
 - No way to edit notes or rules in Knowledge; that goes through your agents.
