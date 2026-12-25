@@ -2,11 +2,13 @@
 // then a card or a task looked complete with a part of its text missing.
 import { Markdown as BbMarkdown } from "@get-bb/plugin-sdk/app";
 import { useLayoutEffect, useRef, useState } from "react";
+import { untag } from "../src/untag.js";
 import { cn } from "./bits.js";
 
 let loaded = false;
 
-export function Markdown({ content, className }: { content: string; className?: string }) {
+export function Markdown({ content: written, className }: { content: string; className?: string }) {
+  const content = untag(written);
   const box = useRef<HTMLDivElement | null>(null);
   const [drawn, setDrawn] = useState(loaded);
   useLayoutEffect(() => {

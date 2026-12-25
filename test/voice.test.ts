@@ -213,7 +213,7 @@ describe("a message's wait, from the user's stop to delivery", () => {
       ev("dictation", { flow: "n1", result: "ok", ms: 4000 }, stop + 4000),
       msg("r1", { flow: "n1", result: "failed", error: "connection reset", ms: 6000, waitMs: 10_000 }, stop + 10_000),
       msg("r1", { flow: "n1", result: "failed", error: "read timeout", ms: 30_000, waitMs: 20 * MIN, tries: 2 }, stop + 20 * MIN),
-      msg("r1", { flow: "n1", ms: 900, waitMs: HOUR, tries: 3 }, stop + HOUR),
+      msg("r1", { flow: "n1", ms: 900, waitMs: HOUR, tries: 3, handsFree: true }, stop + HOUR),
       ev("answer", { request: "r1", ms: 20_000 }, stop + HOUR + 20_000),
       msg("r2", { ms: 1000, waitMs: 5000 }), msg("r3", { ms: 1000, waitMs: 7000 }),
     ]);
@@ -228,6 +228,12 @@ describe("a message's wait, from the user's stop to delivery", () => {
     expect(c.filter((r) => r.bad).map((r) => r.label)).toEqual(["Try 1", "Try 2"]);
     expect(list({ bad: true }).map((r) => r.data.request)).toEqual(["r1"]);
     expect(voice.events({}).rows).toHaveLength(7); // all events: every try by itself
+  });
+  it("the time to an answer counts calls only: to a dictated message it just stands in the chat", () => {
+    send([msg("c1", { handsFree: true }), ev("answer", { request: "c1", ms: 3000 }), msg("d1", {}), ev("answer", { request: "d1", ms: 90_000 })]);
+    expect(voice.view(7).steps[2]).toMatchObject({ kind: "answer", n: 1, typical: 3000, slowest: 3000 });
+    expect(voice.events({ kind: "answer" }).rows.map((r) => r.data.request)).toEqual(["c1"]);
+    expect(Object.fromEntries(list().map((r) => [r.data.request, r.message!.answer]))).toEqual({ c1: 3000, d1: null });
   });
   it("one not delivered waits, its time runs on, whatever the period, and nothing is all right", () => {
     send([ev("alive", { waiting: 0, queued: 0 }), msg("r1", { result: "failed", error: "DNS failure", ms: 2000, waitMs: 10 * MIN })]);

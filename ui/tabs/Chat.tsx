@@ -107,17 +107,26 @@ export function Chat() {
       return;
     }
     chosen.current = false;
+    let timer: number | undefined;
+    // Right after a ‹ or Cancel Desk drops every move for a moment (a double tap), this one too when the answer comes
+    // fast: written again until it stands.
+    const name = (id: string) => {
+      if (!id || chosen.current || tabRef.current !== "chat") return; // no chat yet and no chief: nothing to name
+      nav.go(loc("chat", [id], paramsRef.current, overlayRef.current ?? null), { replace: true }); // ☰ tapped meanwhile, or a page over the tab (Usage, a file), stays open
+      timer = window.setTimeout(() => name(id), 250);
+    };
     withTimeout(rpc.call("lastChat", null) as Promise<{ threadId: string | null }>, 15_000, "reading the last open chat")
       .then((r) => {
         if (chosen.current) return;
         const id = r.threadId ?? nav.chief;
         setInitial(id);
-        if (tabRef.current === "chat") nav.go(loc("chat", [id], paramsRef.current, overlayRef.current ?? null), { replace: true }); // ☰ tapped meanwhile, or a page over the tab (Usage, a file), stays open
+        name(id);
       })
       .catch((e) => {
         setLastError(errText(e));
         if (!chosen.current) setInitial(nav.chief);
       });
+    return () => window.clearTimeout(timer);
     // On opening the tab, and after leaving a new chat that was opened by its address.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [bare]);

@@ -259,7 +259,7 @@ function Problem({ p, open, onTap }: { p: VoiceProblem; open: boolean; onTap: ()
   );
 }
 
-const STEP: Record<VoiceStep["kind"], [LucideIcon, string]> = { dictation: [Mic, "Stop to text"], message: [Send, "Stop to delivered"], answer: [MessageCircle, "Delivered to answer"] };
+const STEP: Record<VoiceStep["kind"], [LucideIcon, string]> = { dictation: [Mic, "Stop to text"], message: [Send, "Stop to delivered"], answer: [MessageCircle, "To answer, in calls"] };
 function Step({ s, few, since, open, onTap }: { s: VoiceStep; few: number; since: number; open: boolean; onTap: () => void }) {
   const [I, title] = STEP[s.kind];
   const thin = s.n < few;

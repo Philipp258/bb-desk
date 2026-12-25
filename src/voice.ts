@@ -135,6 +135,9 @@ const median = (sorted: number[]) => {
 };
 const BAD = `((kind IN ('request','message') AND COALESCE(result,'ok') != 'ok') OR (kind = 'dictation' AND result IN ('failed','other')) OR (kind = 'call' AND json_extract(data,'$.ended') = 'error') OR (kind = 'problem' AND json_extract(data,'$.resolved') IS NULL))`;
 /** Written down by a later Retry: its time counts from the Retry, not from the user's stop. */
+/** An answer in a call: there it is read aloud when it comes. To a dictated message it only stands in the chat, so when it
+ *  reached the app says nothing about when the user had it; "Chief is done" is that time. */
+const IN_CALL = `(EXISTS (SELECT 1 FROM voice_turns t WHERE t.in_call = 1 AND t.request = json_extract(voice_events.data,'$.request')) OR EXISTS (SELECT 1 FROM voice_events m WHERE m.kind = 'message' AND m.device = voice_events.device AND json_extract(m.data,'$.handsFree') = 1 AND json_extract(m.data,'$.request') = json_extract(voice_events.data,'$.request')))`;
 const FIRST_TRY = `COALESCE(json_extract(data,'$.again'),0) = 0`;
 const NET_GROUP = { mobile: `net = 'mobile'`, wifi: `net = 'wifi'`, other: `COALESCE(net,'other') NOT IN ('mobile','wifi')` };
 
@@ -353,7 +356,7 @@ export class Voice {
     const devices = this.devices();
     const steps = (["dictation", "message", "answer"] as const).map((kind): VoiceStep => {
       if (kind === "message") return this.messageStep(since);
-      const ms = (this.db.prepare(`SELECT ms FROM voice_events WHERE kind = ? AND at >= ? AND ms IS NOT NULL AND COALESCE(result,'ok') = 'ok' AND ${FIRST_TRY} ORDER BY ms`).all(kind, since) as { ms: number }[]).map((r) => r.ms);
+      const ms = (this.db.prepare(`SELECT ms FROM voice_events WHERE kind = ? AND at >= ? AND ms IS NOT NULL AND COALESCE(result,'ok') = 'ok' AND ${FIRST_TRY}${kind === "answer" ? ` AND ${IN_CALL}` : ""} ORDER BY ms`).all(kind, since) as { ms: number }[]).map((r) => r.ms);
       const failed = (this.db.prepare(`SELECT COUNT(*) AS n FROM voice_events WHERE kind = ? AND at >= ? AND ${BAD}`).get(kind, since) as { n: number }).n;
       return { kind, n: ms.length, typical: ms.length ? median(ms) : null, slowest: ms.length ? ms[ms.length - 1]! : null, failed };
     });
@@ -447,11 +450,12 @@ export class Voice {
       const key = `${a.device}|${(JSON.parse(a.data) as Data).request}`;
       if (!answers.has(key)) answers.set(key, a.ms);
     }
-    const turns = new Map((this.db.prepare(`SELECT request, ms, status FROM voice_turns WHERE request IN (SELECT value FROM json_each(?)) ORDER BY n DESC`).all(names("request")) as { request: string; ms: number | null; status: string | null }[]).map((t) => [t.request, { ms: t.ms, status: t.status }]));
+    const turns = new Map((this.db.prepare(`SELECT request, ms, status, in_call FROM voice_turns WHERE request IN (SELECT value FROM json_each(?)) ORDER BY n DESC`).all(names("request")) as { request: string; ms: number | null; status: string | null; in_call: number }[]).map((t) => [t.request, { ms: t.ms, status: t.status, in_call: t.in_call }]));
     for (const r of rows) {
       r.message.text = texts.get(`${r.device}|${r.data.flow}`) ?? null;
-      r.message.answer = answers.get(`${r.device}|${r.data.request}`) ?? null;
-      r.message.chief = turns.get(String(r.data.request)) ?? null;
+      const turn = turns.get(String(r.data.request));
+      r.message.answer = r.data.handsFree || turn?.in_call ? (answers.get(`${r.device}|${r.data.request}`) ?? null) : null;
+      r.message.chief = turn ? { ms: turn.ms, status: turn.status } : null;
     }
     return { rows, more: !f.slowest && all.length > limit };
   }
@@ -464,6 +468,7 @@ export class Voice {
     const args: (string | number)[] = [];
     const add = (sql: string, ...v: (string | number)[]) => (where.push(sql), args.push(...v));
     if (f.kind) add(`kind = ?`, f.kind);
+    if (f.kind === "answer") add(IN_CALL);
     if (f.device) add(`device = ?`, f.device);
     if (f.model) add(`model = ?`, f.model);
     if (f.net) add(NET_GROUP[f.net]);

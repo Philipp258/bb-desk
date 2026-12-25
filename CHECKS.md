@@ -53,7 +53,7 @@ A release is reviewed against this file. `npm test` checks what code can check w
 32b. A source of the Usage page that can't be read is red on the page with the reason, and a problem in the app; the last good reading stays with its age, and the other sources go on. A provider that isn't installed is not an error. Keys come only from the files named in the settings, each goes only to its own service, and none is stored, shown or logged.
 32c. A chat's tokens count for the task of its own link, its job's, else that of the nearest chat above it. The chief's link counts for nobody, and inherited links are left out.
 
-32d. A chat started with + is a child of the chief, in its project and folder; while no chief is set it stands on its own. One tap starts one chat, also after a double tap or a lost reply. Its first message counts as the user's, and it takes no task from the chief. A start that failed, or that nobody confirmed, is said with the user's text, and as a red dot on + after leaving the page.
+32d. A chat started with + is a child of the chief, in its project and folder; while no chief is set it stands on its own. One tap starts one chat, also after a double tap or a lost reply. Its first message counts as the user's, and it takes no task from the chief. A start that failed, or that nobody confirmed, is said with the user's text, and as a red dot on + after leaving the page. Cancel and ‹ land in the chat last open, and the address names it.
 
 ## Tasks
 33. One sign means one thing on every screen.
@@ -74,6 +74,8 @@ A release is reviewed against this file. `npm test` checks what code can check w
 ## Voice app (optional)
 41. Only technical data, never text: only listed fields are kept, anything else becomes "other".
 41a. The marks the voice app adds to a message (`[voice app: call]`, `[voice app: dictated]`, and the older `[hands-free]`, `[via link]`, `[request: …]`) are read in both forms: the message counts as the user's, and the chat list shows it without them.
+41b. The time to an answer counts calls only, where the answer is read aloud. To a dictated message it stands in the chat, so when it reached the app says nothing about when the user had it.
+41c. `<tell>` and `<insert>` in a text never show on a card or a task, and nothing between them is lost (`untag`).
 42. "All right" is said only when nothing is open or waiting, every device was heard lately and no event was lost.
 43. A number resting on fewer than 5 measurements is marked.
 

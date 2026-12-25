@@ -11,6 +11,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { EventView, JobsView, TaskDetail, TaskSummary } from "../../src/views";
 import { actorLabel, ago, cn, dueInfo, ErrorLine, isLong, TITLE, TooLong, when } from "../bits.js";
 import { MAX_CLOSE_NOTE, MAX_WRITTEN } from "../../src/limits.js";
+import { untag } from "../../src/untag.js";
 import { errText, TapError, tapCall, useDeskRpc, useLive, useNav, withTimeout } from "../data.js";
 import { JobRow } from "./Jobs.js";
 import { TaskRowButton } from "./List.js";
@@ -92,7 +93,7 @@ function Body({ t, chats, jobs, onOpenTask, onNewInside, reload }: { t: TaskDeta
   const open = t.state === "open";
   // Task lines are written by agents; an id in them (card_…, task_…, thr_…) shows as the name it stands for.
   const plain = (text: string) =>
-    humanIds(text, {
+    humanIds(untag(text), {
       chats,
       chief: nav.chief,
       cards: new Map(t.cards.map((c) => [c.id, c.title])),
