@@ -2,6 +2,7 @@
 // itself, with the card's answers inside (ui/card/screen.ts). The same sandbox as every page an agent writes: no
 // access to bb or Desk, and an answer only goes out right after the user's own tap in it, one per tap.
 import { useEffect, useRef, useState } from "react";
+import { dropDraft, readDraft, writeDraft } from "../drafts.js";
 import { errText, useDeskRpc, withTimeout } from "../data.js";
 import { openFrameLink } from "../filelink.js";
 import { frameDocument, frameResult, frameThemeMessage, readFrameLinkRequest } from "../page/frame.js";
@@ -22,7 +23,21 @@ export function ScreenFrame({ html, title, cardId, onAnswer, onOpenPage, onMore,
   const [srcDoc, setSrcDoc] = useState<string | null>(null);
   const [loads, setLoads] = useState(0);
   const [saved, setSaved] = useState<{ value: unknown } | null>(null);
-  const live = useRef({ lastGesture: -1, drawn: false, saving: Promise.resolve() as Promise<unknown> });
+  const live = useRef({ lastGesture: -1, drawn: false, saving: Promise.resolve() as Promise<unknown>, timer: 0 });
+  // What the user fills in is on this device at once (ui/drafts.ts) and with the card in Desk a moment later; the copy here goes
+  // when Desk has it, so what is left here is always newer than what Desk has.
+  const key = `screen:${cardId}`;
+  const saveNow = () => {
+    window.clearTimeout(live.current.timer);
+    live.current.timer = 0;
+    live.current.saving = live.current.saving.then(() => {
+      const d = readDraft<{ value: unknown }>(key);
+      if (!d) return;
+      return withTimeout(rpc.call("screenSave", { id: cardId, value: (d.value ?? null) as never }), 15_000, "keeping what you filled in")
+        .then(() => readDraft(key) === d && dropDraft(key))
+        .catch((e) => calls.current.onNote(`What you filled in is only kept on this device: ${errText(e)}`));
+    });
+  };
   const calls = useRef({ onAnswer, onOpenPage, onMore, onBroken, onNote });
   calls.current = { onAnswer, onOpenPage, onMore, onBroken, onNote };
   const post = (d: unknown) => frameRef.current?.contentWindow?.postMessage(d, "*");
@@ -37,7 +52,11 @@ export function ScreenFrame({ html, title, cardId, onAnswer, onOpenPage, onMore,
         if (!gone) setSrcDoc(frameDocument(html, { theme, baseHref: new URL("/", window.location.href).href, fontCss: `${fontCss}\n${KIT_CSS}\n${SCREEN_CSS}\n${IMAGE_CSS}`, extraScript: `${SCREEN_SCRIPT}\n${KIT_SCRIPT}\n${IMAGE_SCRIPT}` }));
       }, 60);
     });
-    withTimeout(rpc.call("screenSaved", { id: cardId }) as Promise<{ value: unknown }>, 15_000, "reading what you filled in")
+    const here = readDraft<{ value: unknown }>(key);
+    if (here) {
+      setSaved(here);
+      saveNow();
+    } else withTimeout(rpc.call("screenSaved", { id: cardId }) as Promise<{ value: unknown }>, 15_000, "reading what you filled in")
       .then((r) => !gone && setSaved(r))
       .catch((e) => {
         if (gone) return;
@@ -48,6 +67,7 @@ export function ScreenFrame({ html, title, cardId, onAnswer, onOpenPage, onMore,
     window.addEventListener("pagehide", leaving);
     return () => {
       gone = true;
+      if (live.current.timer) saveNow();
       leaving();
       window.removeEventListener("pagehide", leaving);
     };
@@ -90,11 +110,11 @@ export function ScreenFrame({ html, title, cardId, onAnswer, onOpenPage, onMore,
       } else if (d.method === "bb/more") calls.current.onMore(p.more === true);
       else if (d.method === "bb/open-page") tappedHere && calls.current.onOpenPage();
       else if (d.method === "bb/page-error") calls.current.onNote(`This card's screen had an error: ${String(p.message ?? "unknown").slice(0, 300)}`);
-      else if (d.method === "bb/save")
-        live.current.saving = live.current.saving.then(() =>
-          withTimeout(rpc.call("screenSave", { id: cardId, value: p.value ?? null }), 15_000, "keeping what you filled in").catch((e) => calls.current.onNote(`What you filled in couldn't be kept (${errText(e)}); after leaving this card it is gone.`)),
-        );
-      else if (d.method === "bb/answer" && typeof d.id === "string") {
+      else if (d.method === "bb/save") {
+        writeDraft(key, { value: p.value ?? null });
+        window.clearTimeout(live.current.timer);
+        live.current.timer = window.setTimeout(saveNow, 400);
+      } else if (d.method === "bb/answer" && typeof d.id === "string") {
         const refuse = (message: string) => post({ jsonrpc: "2.0", id: d.id, error: { code: -32000, message } });
         const gesture = typeof p.gesture === "number" ? p.gesture : -1;
         if (!tappedHere) return refuse("Answering only works right after a tap on the card.");

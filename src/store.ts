@@ -5,6 +5,7 @@
 import { ImageError, takeImages, type TakenImage } from "./images.js";
 import type BetterSqlite3 from "better-sqlite3";
 import { randomBytes } from "node:crypto";
+import { MAX_CLOSE_NOTE, MAX_TITLE, MAX_WRITTEN } from "./limits.js";
 
 export type Db = BetterSqlite3.Database;
 export type Migrate = (db: Db, statements: string[]) => void;
@@ -305,6 +306,8 @@ export const MIGRATIONS: string[] = [
   `CREATE TABLE usage_full (source TEXT NOT NULL, kind TEXT NOT NULL, resets INTEGER NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (source, kind, resets))`,
   `CREATE TABLE usage_limits (source TEXT NOT NULL, kind TEXT NOT NULL, at INTEGER NOT NULL, used REAL NOT NULL, resets INTEGER, PRIMARY KEY (source, kind, at))`,
   `CREATE INDEX usage_log_session ON usage_log(session)`,
+  // Chats the user started themselves with + in the Chat tab: their first message is the user's, and they take no task from above.
+  `CREATE TABLE own_chats (id TEXT PRIMARY KEY, at INTEGER NOT NULL)`,
 ];
 
 /** A plain migrator with bb.storage.migrate's semantics, for tests and tools that open the db directly. */
@@ -338,7 +341,7 @@ export const MAX_PAGE_BYTES = 2 * 1024 * 1024;
 export const MAX_SCREEN_BYTES = 300 * 1024;
 /** A card's HTML face: photos go in by address, so a face is small; it travels with the inbox. */
 export const MAX_FACE_BYTES = 60 * 1024;
-export const MAX_TITLE = 200;
+export { MAX_TITLE };
 export const MAX_TEXT = 20_000;
 
 /** A wrong value from an agent or the app: refused with the reason, nothing written. */
@@ -648,6 +651,7 @@ export class Store {
   }
 
   problem(key: string, what: string, detail?: string) {
+    if (this.closed(what, detail)) return;
     const t = this.now();
     this.db
       .prepare(
@@ -659,7 +663,15 @@ export class Store {
       )
       .run(key, t, t, what.slice(0, 500), detail?.slice(0, 8000) ?? null);
   }
+  /** A release or restart closes the database while the old Desk still finishes something in the background (reading the
+   *  usage takes a while): the new Desk does that again itself, so here it is only a line in the log. */
+  private closed(what: string, detail = "") {
+    if (this.db.open !== false) return false;
+    console.warn(`Desk was replaced before it could note: ${what} ${detail.slice(0, 300)}`);
+    return true;
+  }
   resolve(key: string) {
+    if (this.closed(`${key} is fine`)) return;
     this.db.prepare(`UPDATE problems SET resolved_at = ? WHERE key = ? AND resolved_at IS NULL`).run(this.now(), key);
   }
   problems(all = false): ProblemRow[] {
@@ -795,7 +807,7 @@ export class Store {
     if (input.next !== undefined) f.next_step = text(input.next, "The next step", 500);
     if (input.nextBy !== undefined) f.next_by = input.nextBy === null || !input.nextBy.trim() ? null : oneOf(input.nextBy, OWNERS, "--next-by");
     if (input.waiting !== undefined) f.waiting_for = text(input.waiting, "What it waits for", 300);
-    if (input.description !== undefined) f.description = text(input.description, "The description");
+    if (input.description !== undefined) f.description = text(input.description, "The description", MAX_WRITTEN);
     if (input.responsible !== undefined) f.responsible = input.responsible === null || !input.responsible.trim() || input.responsible === "none" ? null : thread(input.responsible, "--responsible");
     return f;
   }
@@ -877,7 +889,7 @@ export class Store {
     return this.db.transaction(() => {
       const t = this.mustTask(id);
       if (t.state === "done") throw new Conflict(`Task ${t.id} is already done (${new Date(t.closed_at!).toLocaleString()}).`);
-      const n = text(note, "The note", 1000);
+      const n = text(note, "The note", MAX_CLOSE_NOTE);
       this.db.prepare(`UPDATE tasks SET state = 'done', closed_at = ?, closed_by = ?, close_note = ?, updated_at = ? WHERE id = ?`).run(this.now(), by, n, this.now(), t.id);
       const r = this.db.prepare(`UPDATE cards SET state = 'closed', closed_note = 'its task was closed', closed_at = ? WHERE task_id = ? AND state = 'open'`).run(this.now(), t.id);
       this.log("task", `Task closed${n ? `: ${n}` : ""}${r.changes ? ` (${r.changes} open card${r.changes === 1 ? "" : "s"} closed with it)` : ""}`, by, { task: t.id });
@@ -921,6 +933,22 @@ export class Store {
   }
 
   // -------------------------------------------------------------- chats
+  /** Did the user start this chat themselves (+ in the Chat tab)? */
+  isOwnChat(threadId: string): boolean {
+    return !!this.db.prepare(`SELECT 1 FROM own_chats WHERE id = ?`).get(threadId);
+  }
+  /**
+   * The user started this chat: its first message counts as the user's. bb records it as a brief (source "spawn"), so a chat already
+   * read is read again. A task it took from its parent before Desk knew that is taken off again.
+   */
+  markOwnChat(threadId: string) {
+    this.db.transaction(() => {
+      if (!this.db.prepare(`INSERT INTO own_chats (id, at) VALUES (?, ?) ON CONFLICT(id) DO NOTHING`).run(threadId, this.now()).changes) return;
+      this.db.prepare(`UPDATE chat_index SET reader = 0, dirty = 1 WHERE id = ?`).run(threadId);
+      const l = this.db.prepare(`SELECT how FROM chats WHERE thread_id = ?`).get(threadId) as { how: string } | undefined;
+      if (l?.how === "inherit") this.unlinkChat(threadId, "desk");
+    })();
+  }
   chatTask(threadId: string): TaskRow | undefined {
     const r = this.db.prepare(`SELECT task_id FROM chats WHERE thread_id = ?`).get(threadId) as { task_id: string } | undefined;
     return r ? this.task(r.task_id) : undefined;
@@ -1319,7 +1347,7 @@ export class Store {
   beginAsk(cardId: string, txt: string): AskRow {
     const c = this.mustCard(cardId);
     if (c.state === "answered" || c.state === "closed") throw new Conflict(c.state === "answered" ? "This card was already answered." : "This card was taken back.");
-    const s = text(txt, "The question", MAX_TEXT);
+    const s = text(txt, "The question", MAX_WRITTEN);
     if (!s) throw new Invalid("The question is empty.");
     const busy = this.db.prepare(`SELECT 1 FROM asks WHERE card_id = ? AND status = 'sending'`).get(c.id);
     if (busy) throw new Conflict("A question on this card is being sent right now.");

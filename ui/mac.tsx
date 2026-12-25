@@ -6,9 +6,16 @@ import { ChevronLeft, ChevronRight } from "lucide-react";
 import { useEffect, useState, useSyncExternalStore, type CSSProperties } from "react";
 
 type WindowState = { isFullScreen: boolean };
-type BbDesktop = { platform?: string; getWindowState?: () => Promise<WindowState>; onWindowStateChange?: (f: (s: WindowState) => void) => (() => void) | void };
+type BbDesktop = { platform?: string; getWindowState?: () => Promise<WindowState>; onWindowStateChange?: (f: (s: WindowState) => void) => (() => void) | void; openExternalUrl?: (url: string) => unknown };
 const desktop = () => (typeof window === "undefined" ? undefined : (window as unknown as { bbDesktop?: BbDesktop }).bbDesktop);
 export const isMacApp = () => desktop()?.platform === "macos";
+/** An outside link in the user's normal browser, as bb's own "Open in browser" does; false where there is no Mac app. */
+export function openOutside(url: string): boolean {
+  const d = desktop();
+  if (!d?.openExternalUrl) return false;
+  d.openExternalUrl(url);
+  return true;
+}
 
 /** In full screen macOS takes the window buttons away; bb keeps its variables set, so the state is asked for, as bb does. */
 function useWindowFullScreen(): boolean {

@@ -353,6 +353,14 @@ describe("until the chief is done", () => {
     expect(voice.view(7).chief.map((p) => [p.part, p.n, p.typical, p.failed])).toEqual([["all", 2, 21_000, 1], ["call", 1, 12_000, 0], ["dictated", 1, 30_000, 1], ["idle", 0, null, 1]]);
     expect(JSON.stringify(store.db.prepare(`SELECT * FROM voice_turns`).all()) + JSON.stringify(store.db.prepare(`SELECT * FROM chat_meta`).all())).not.toContain("secret");
   });
+  it("tells calls from dictated messages, in the new form and the old", async () => {
+    message("a", "[voice app: call] [request: n1] hello there", T0 - 6000);
+    message("b", "[voice app: dictated] [request: n2] the mark [hands-free] is only a word here", T0 - 5000);
+    message("c", "hello there\n\n[hands-free] [via link] [request: o1]", T0 - 4000);
+    message("d", "hello there\n\n[via link] [request: o2]", T0 - 3000);
+    await read();
+    expect(store.db.prepare(`SELECT request, in_call FROM voice_turns ORDER BY n`).raw().all()).toEqual([["n1", 1], ["n2", 0], ["o1", 1], ["o2", 0]]);
+  });
   it("shows a failed read and goes on from where it was", async () => {
     await voice.readChief("thr_chief", async () => { throw new Error("bb didn't answer"); });
     expect(voice.view(7).chiefError).toContain("didn't answer");

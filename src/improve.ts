@@ -3,6 +3,7 @@
 // who was responsible), each new one also a card in the user's inbox. Cases and changes are made with them in one
 // improvement chat, which writes them here; applied changes form the changelog. Nothing here changes anything else.
 import { Conflict, Invalid, newId, parseMoment, text, type Actor, type Store } from "./store.js";
+import { MAX_WRITTEN } from "./limits.js";
 
 export const MARKS = ["+", "-"] as const;
 export type Mark = (typeof MARKS)[number];
@@ -288,7 +289,7 @@ export class Improve {
     if ((c.verdict ?? null) !== seen) throw new Conflict("This case changed in the meantime; nothing was saved. Look again.");
     if (verdict && this.cases().some((x) => x.replaces === c.id)) throw new Conflict("A newer version replaced this case; nothing was saved. Answer on that one.");
     if (verdict && c.verdict && c.verdict !== "talk") throw new Conflict("This case already has your answer; undo it first.");
-    const w = text(words, "What you wrote", 8000);
+    const w = text(words, "What you wrote", MAX_WRITTEN);
     // A talk that is settled with "right" is told too: the chat is waiting on it.
     const to = verdict === "right" || verdict === null ? c.verdict_told : this.setting("chat");
     if (!to && verdict && verdict !== "right") throw new Conflict("No improvement chat is set up, so nobody would get this; nothing was saved.");

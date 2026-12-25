@@ -12,7 +12,8 @@ import { Markdown } from "../Md.js";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { AskView, CardFull, CardView, InboxView } from "../../src/views";
-import { ErrorLine, TITLE, ago, cn, dueInfo, when } from "../bits.js";
+import { MAX_WRITTEN } from "../../src/limits.js";
+import { AlertBox, ErrorLine, TITLE, TooLong, ago, cn, dueInfo, isLong, when } from "../bits.js";
 import { TapError, dropAsk, errText, keepAsk, keptAsks, settleRequest, tapCall, useDeskRpc, useLive, useNav, withTimeout } from "../data.js";
 import { loc, locKey } from "../route.js";
 import { ChevronDown, ChevronRight, Clock, FileText, Inbox as InboxIcon } from "lucide-react";
@@ -22,8 +23,18 @@ import { CardFace } from "../card/CardFace.js";
 import { ScreenFrame, type ScreenAnswer } from "../card/ScreenFrame.js";
 import { gotStuck } from "../card/stuck.js";
 import { leftForDesk } from "../../src/screen";
+import { draftIds, dropDraft, joined, readDraft, useDrafts, writeDraft } from "../drafts.js";
 
 type Kept = { text: string; rows: Record<string, "yes" | "no"> };
+type Rows = Kept["rows"];
+/** What the user typed in a card's field, on this device (ui/drafts.ts), with the card's title for when the card is gone. */
+type CardDraft = { text: string; title: string };
+const draftOf = (id: string) => readDraft<CardDraft>(`card:${id}`);
+const rowsOf = (id: string) => readDraft<Rows>(`rows:${id}`);
+/** The card is answered by the user: nothing on it is unsent any more. */
+const dropCard = (id: string) => ["card:", "rows:", "screen:", "fields:card:", "pagesent:card:"].forEach((f) => dropDraft(f + id));
+/** A text that didn't go out is back in its card's field, before anything typed there since. */
+const putBack = (id: string, title: string, text: string) => writeDraft(`card:${id}`, { text: joined(text, draftOf(id)?.text), title });
 type Flash = { text: string; tone: "ok" | "info" };
 
 /** One look for every answer button (options, draft buttons, group Send / All N: No, Ask / Send as answer): the app
@@ -57,8 +68,11 @@ export function Inbox() {
   const shown = useRef<CardView | null>(null);
   /** Cards shown in this visit, to say when Next comes round to one again. */
   const seenIds = useRef(new Set<string>());
-  /** The text the user is typing, kept per card, in the bar at the bottom. */
-  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  // The text the user is typing and the user's ✓/✕ marks are kept per card on this device (ui/drafts.ts): a release, a reload or a
+  // closed app doesn't take them.
+  useDrafts();
+  /** A question being sent: it stays in the field until Desk confirms it, but is no longer an unsent text. */
+  const [asking, setAsking] = useState<{ id: string; text: string } | null>(null);
   const scroller = useRef<HTMLDivElement>(null);
   /** Where the card's answer field sits: always on screen, above Next. */
   const [composerSlot, setComposerSlot] = useState<HTMLDivElement | null>(null);
@@ -97,8 +111,6 @@ export function Inbox() {
       else delete y[id];
       return y;
     });
-  /** The user's ✓/✕ marks on a group card, kept here so a send that comes back still has them. */
-  const keptRows = useRef<Record<string, Record<string, "yes" | "no">>>({});
   /** When the card on screen came up: taps on its answers in the first moment are ignored, so the second tap of a
    * double tap never answers the card that just replaced the one the user answered. */
   const shownAt = useRef(0);
@@ -143,6 +155,12 @@ export function Inbox() {
   /** An answer's outcome, from wherever it is learnt (the tap's reply, asking Desk, the inbox): marks the card, and
    * the status line if it is about that answer. One that came back is read again so it is in the queue at once. */
   const outcome = (id: string, state: Outgoing["state"], extra: { to?: string | null; why?: string } = {}) => {
+    const mine = keptAsks().find((k) => k.cardId === id && k.answer);
+    // Not delivered (it came back, or the card was taken back first): the user's words are theirs again. Not known: they stay
+    // apart until the user says whether it arrived (settleUnsure), or the next load finds out.
+    if (state === "sent" || state === "queued") dropCard(id);
+    if (mine && (state === "back" || state === "closed")) putBack(id, titles.current[id] ?? "", mine.text);
+    if (state !== "sending" && state !== "unsure") dropAsk(id);
     if (!alive.current) return;
     setFate(id, state === "sending" ? "pending" : state === "back" || state === "unsure" ? "back" : "done");
     setLast((l) => (l && l.id === id ? { ...l, ...extra, state, at: Date.now() } : l));
@@ -154,6 +172,8 @@ export function Inbox() {
     for (const c of [...cards, ...live.data!.later]) if (fates[c.id] === "pending" && c.unsure) outcome(c.id, "unsure", { to: c.unsure.chat });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cards]);
+  const titles = useRef<Record<string, string>>({});
+  for (const c of [...(cards ?? []), ...(live.data?.later ?? [])]) titles.current[c.id] = c.title;
   /** While an answer is being sent: ask Desk how it went, until bb confirmed it or it came back. Each answer is
    * followed on its own, so one given before the last still comes back marked if it fails. */
   const follow = async (id: string, what: string) => {
@@ -185,15 +205,33 @@ export function Inbox() {
   useEffect(() => {
     if (!cards || askedBefore.current) return;
     askedBefore.current = true;
+    const known = new Set([...cards, ...live.data!.later].map((c) => c.id));
+    // Marks and fields kept for a card that is over are worth nothing any more (its text is: Orphan).
+    for (const id of new Set([...draftIds("rows"), ...draftIds("screen")]))
+      if (!known.has(id))
+        rpc.call("card", { id, light: true }).then(
+          (c) => ["answered", "closed"].includes((c as CardFull).state) && ["rows", "screen"].forEach((f) => dropDraft(`${f}:${id}`)),
+          () => {},
+        );
     for (const k of keptAsks()) {
+      const card = byId(k.cardId);
+      // bb didn't confirm this answer: the card itself asks the user whether it arrived, with the user's words.
+      if (k.answer && card?.unsure) continue;
+      const it = k.answer ? "Your answer" : "Your question";
+      if (!k.answer && card?.asks.some((a) => a.text === k.text && a.at >= k.at - 60_000)) {
+        dropAsk(k.cardId); // it is on the card: it arrived
+        continue;
+      }
       const short = k.text.length > 80 ? `${k.text.slice(0, 79)}…` : k.text;
       const tell = (text: string, red: boolean) => {
-        if (byId(k.cardId)) setNotices((n) => ({ ...n, [k.cardId]: { text, red } }));
+        if (card) setNotices((n) => ({ ...n, [k.cardId]: { text, red } }));
         else say({ text, tone: "info" });
       };
-      const backInField = () => setDrafts((d) => (d[k.cardId]?.trim() ? d : { ...d, [k.cardId]: k.text }));
-      settleRequest(rpc, k.requestId, () => {}, 10 * 60_000)
+      const backInField = () => putBack(k.cardId, card?.title ?? "", k.text);
+      (Date.now() - k.at > 6 * 86_400_000 ? Promise.reject(new TapError("maybe-sent", "it was being sent days ago, and Desk no longer knows whether it arrived.")) : settleRequest(rpc, k.requestId, () => {}, 10 * 60_000))
         .then(() => {
+          // Desk took the answer before the page closed; whether bb delivered it is followed like any other.
+          if (k.answer) return void follow(k.cardId, it);
           dropAsk(k.cardId);
           tell(`Your question “${short}” reached Desk before the page closed.`, false);
           void live.reload();
@@ -202,15 +240,15 @@ export function Inbox() {
           if (e instanceof TapError && e.outcome === "not-sent") {
             dropAsk(k.cardId);
             backInField();
-            tell(`Your question “${short}” was not sent: the page closed before it reached Desk. It is back in the field.`, true);
+            tell(`${it} “${short}” was not sent: the page closed before it reached Desk. It is back in the field.`, true);
           } else if (e instanceof TapError && e.outcome === "failed") {
             dropAsk(k.cardId);
             backInField();
-            tell(`Your question “${short}” didn't go out: ${e.message} It is back in the field.`, true);
+            tell(`${it} “${short}” didn't go out: ${e.message} It is back in the field.`, true);
           } else {
-            // May have gone out (or Desk can't be asked): said so, not put back, so it isn't sent twice.
-            dropAsk(k.cardId);
-            tell(`Your question “${short}”: ${e instanceof Error ? e.message : String(e)}`, true);
+            // May have gone out (or Desk can't be asked): said with all of the user's words, not put back, so it isn't sent
+            // twice. Said again at the next load, until something on this card has gone through.
+            tell(`${it} “${k.text}”: ${e instanceof Error ? e.message : String(e)}`, true);
           }
         });
     }
@@ -301,7 +339,13 @@ export function Inbox() {
   };
 
   /** What the user typed or marked on a card right now. */
-  const keptNow = (c: CardView): Kept => ({ text: drafts[c.id] ?? c.kept?.text ?? "", rows: keptRows.current[c.id] ?? c.kept?.rows ?? {} });
+  const keptNow = (c: CardView): Kept => ({ text: draftOf(c.id)?.text ?? c.kept?.text ?? "", rows: rowsOf(c.id) ?? c.kept?.rows ?? {} });
+  /** Kept with the card in Desk now, so it is there on the user's other device too: this device's copy would only get old. */
+  const keptInDesk = async (id: string, k: Kept) => {
+    await live.reload();
+    if (draftOf(id)?.text === k.text) dropDraft(`card:${id}`);
+    if (JSON.stringify(rowsOf(id)) === JSON.stringify(k.rows)) dropDraft(`rows:${id}`);
+  };
   /** A card in For later can lie there for days: what the user typed or marked on it since is kept with it when the user leaves it. */
   const keepOnLeave = () => {
     const c = current;
@@ -309,8 +353,8 @@ export function Inbox() {
     const k = keptNow(c);
     if (JSON.stringify(k) === JSON.stringify(c.kept ?? { text: "", rows: {} })) return;
     withTimeout(rpc.call("cardLater", { id: c.id, later: !!c.forLater, kept: k }), 20_000, "keeping what you wrote")
-      .then(() => void live.reload())
-      .catch((e) => alive.current && say({ text: `What you wrote on “${c.title.slice(0, 40)}” is only kept while Desk stays open: ${errText(e)}`, tone: "info" }));
+      .then(() => keptInDesk(c.id, k))
+      .catch((e) => alive.current && say({ text: `What you wrote on “${c.title.slice(0, 40)}” is only kept on this device: ${errText(e)}`, tone: "info" }));
   };
   /** The card the user just put in For later: the status line says so and takes it back out with one tap. */
   const [moved, setMoved] = useState<{ id: string; title: string; at: number } | null>(null);
@@ -327,8 +371,9 @@ export function Inbox() {
     movingNow.current = true;
     setMoving(true);
     setErrors(({ [card.id]: _old, ...x }) => x);
+    const kept = onScreen ? keptNow(onScreen) : null;
     try {
-      await withTimeout(rpc.call("cardLater", { id: card.id, later: toLater, ...(onScreen ? { kept: keptNow(onScreen) } : {}) }), 20_000, toLater ? "putting it in For later" : "putting it back in the inbox");
+      await withTimeout(rpc.call("cardLater", { id: card.id, later: toLater, ...(kept ? { kept } : {}) }), 20_000, toLater ? "putting it in For later" : "putting it back in the inbox");
       if (!alive.current) return;
       setMoved(toLater ? { id: card.id, title: card.title, at: Date.now() } : null);
       setFlash(null);
@@ -337,7 +382,7 @@ export function Inbox() {
         if (onScreen) shownAt.current = performance.now();
         else backTo.current = card.id;
       }
-      await live.reload();
+      await (kept ? keptInDesk(card.id, kept) : live.reload());
     } catch (e) {
       const why = `Couldn't ${toLater ? "put this card in For later" : "put this card back in the inbox"}: ${errText(e)}`;
       if (onScreen) setErrors((x) => ({ ...x, [card.id]: why }));
@@ -390,17 +435,20 @@ export function Inbox() {
       delete y[card.id];
       return y;
     });
+    // The user's words from the field: from here on they are being sent, no longer an unsent text (the next load asks Desk).
+    const words = a.kind === "text" ? a.text : a.kind === "dismiss" ? a.reason : undefined;
+    const typed = draftOf(card.id)?.text ?? card.kept?.text ?? "";
+    const own = words && words === typed.trim() ? keepAsk(card.id, typed, true) : undefined;
+    if (own) dropDraft(`card:${card.id}`);
     setFate(card.id, "pending");
     setFlash(null);
     setMoved(null);
     setLast({ id: card.id, title, what, to: null, state: "sending", later: !!card.forLater, at: Date.now() });
     go(pickNext(card.id, false));
-    tapCall<CardView>(rpc, (requestId) => rpc.call("cardAnswer", { id: card.id, answer: a, requestId }), { ms: 40_000, what: "sending the answer", status: () => {} })
+    tapCall<CardView>(rpc, (requestId) => rpc.call("cardAnswer", { id: card.id, answer: a, requestId }), { ms: 40_000, what: "sending the answer", status: () => {}, requestId: own })
       .then((r) => {
-        if (a.kind === "text") setDrafts((d) => ({ ...d, [card.id]: "" }));
         const to = r.answerTo ?? null;
         if (r.state === "answered") {
-          delete keptRows.current[card.id];
           outcome(card.id, r.answerDelivery === "queued" ? "queued" : "sent", { to });
         } else {
           outcome(card.id, "sending", { to });
@@ -412,7 +460,7 @@ export function Inbox() {
         const maybe = e instanceof TapError && e.outcome === "maybe-sent";
         const msg = e instanceof TapError ? e.message : errText(e);
         const why = e instanceof TapError && e.outcome === "failed" ? `didn't go through: ${msg}` : msg;
-        setErrors((x) => ({ ...x, [card.id]: maybe ? msg : `${what}: ${why}` }));
+        setErrors((x) => ({ ...x, [card.id]: maybe ? `${msg}${own ? ` You wrote: “${typed}”` : ""}` : `${what}: ${why}` }));
         outcome(card.id, maybe ? "unsure" : "back", { why: msg });
       })
       .finally(() => void live.reload());
@@ -452,10 +500,27 @@ export function Inbox() {
   if (current && inbox && frozen.current?.id !== current.id) frozen.current = { id: current.id, position: inbox.findIndex((c) => c.id === current.id) + 1, total: queue.length };
   const position = current && frozen.current?.id === current.id ? frozen.current.position : 0;
   const total = queue.length;
-  const text = current ? (drafts[current.id] ?? current.kept?.text ?? "") : "";
-  const setText = (v: string) => current && setDrafts((d) => ({ ...d, [current.id]: v }));
+  const text = !current ? "" : asking?.id === current.id ? asking.text : (draftOf(current.id)?.text ?? current.kept?.text ?? "");
+  const setText = (v: string) => {
+    if (!current || asking?.id === current.id) return;
+    // Emptied by the user: gone, unless Desk keeps an older text with the card, which must not come back.
+    if (v || current.kept?.text) writeDraft(`card:${current.id}`, { text: v, title: current.title } satisfies CardDraft);
+    else dropDraft(`card:${current.id}`);
+  };
 
-  if (pageFor && current && current.id === pageFor) return <CardPage cardId={pageFor} title={current.title} onSent={() => sentFromPage.current.add(pageFor)} onBack={() => nav.up(loc("inbox", [pageFor]))} />;
+  // Text on a card that left the inbox without an answer from here (taken back, answered elsewhere): the card is gone,
+  // the user's words are shown until the user copies or drops them. Worked out only when another card comes up, so nothing above the
+  // bar moves while the user reads.
+  const [orphans, setOrphans] = useState<string[]>([]);
+  useLayoutEffect(() => {
+    if (!cards) return;
+    const known = new Set([...cards, ...live.data!.later].map((c) => c.id));
+    setOrphans(draftIds("card").filter((id) => !known.has(id) && fates[id] !== "pending" && id !== currentId));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentId, !!cards]);
+  const orphan = orphans.find((id) => draftOf(id)?.text.trim());
+
+  if (pageFor && current && current.id === pageFor) return <CardPage cardId={pageFor} title={current.title} onSent={() => sentFromPage.current.add(pageFor)} onArrived={() => (dropCard(pageFor), dropAsk(pageFor))} onBack={() => nav.up(loc("inbox", [pageFor]))} />;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col" onWheel={nav.wide ? (e) => scrollBeside(e, scroller.current) : undefined}>
@@ -473,14 +538,15 @@ export function Inbox() {
             total={frozen.current?.id === current.id ? frozen.current.total : total}
             text={text}
             setText={setText}
+            onAsking={(q) => setAsking(q === null ? null : { id: current.id, text: q })}
             composerSlot={composerSlot}
             notice={errors[current.id] ? { text: errors[current.id]!, red: true } : (notices[current.id] ?? null)}
             onAnswer={(a, what) => submit(current, a, what)}
-            initialRows={keptRows.current[current.id] ?? current.kept?.rows}
+            initialRows={rowsOf(current.id) ?? current.kept?.rows}
             moving={moving}
             onMove={() => void move(current, !current.forLater)}
             onRows={(r) => {
-              keptRows.current[current.id] = r;
+              if (JSON.stringify(r) !== JSON.stringify(rowsOf(current.id) ?? current.kept?.rows ?? {})) writeDraft(`rows:${current.id}`, r);
             }}
             onAnswered={(c, what) => {
               const t = current.title.length > 50 ? `${current.title.slice(0, 49)}…` : current.title;
@@ -502,11 +568,12 @@ export function Inbox() {
       </div>
       {/* Below the card, not above it: a failed read must not move the card the user is reading. */}
       {live.error ? (
-        <div role="alert" className="shrink-0 border-t border-destructive/40 bg-destructive/10 px-3 py-1.5 text-xs font-medium text-destructive">
+        <AlertBox closeKey={live.error} className="shrink-0 border-t border-destructive/40 bg-destructive/10 px-3 py-1.5 text-xs font-medium text-destructive">
           Couldn't read the inbox: {live.error}
           {cards && live.loadedAt ? ` (showing what was read ${ago(live.loadedAt) === "just now" ? "just now" : `${ago(live.loadedAt)} ago`})` : ""}. It tries again by itself.
-        </div>
+        </AlertBox>
       ) : null}
+      {orphan ? <Orphan key={orphan} draft={draftOf(orphan)!} onDrop={() => dropDraft(`card:${orphan}`)} /> : null}
       {/* One line of fixed height, always there: a short note, or how the user's last answer is going. Its text changes
           (being sent → reached / queued / came back) without moving anything. */}
       <StatusLine flash={flash} last={last} chief={nav.chief} moved={moved} onUndo={() => moved && void move(moved, false)} busy={moving} />
@@ -567,6 +634,37 @@ export function Inbox() {
 }
 
 type Outgoing = { id: string; title: string; what: string; to: string | null; state: "sending" | "sent" | "queued" | "back" | "unsure" | "closed"; why?: string; later?: boolean; at: number };
+
+/** What the user had typed on a card that is no longer in the inbox. */
+function Orphan({ draft, onDrop }: { draft: CardDraft; onDrop: () => void }) {
+  const [copied, setCopied] = useState<string | null>(null);
+  const box = useRef<HTMLDivElement>(null);
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(draft.text);
+      setCopied("Copied");
+    } catch {
+      // Not allowed here: selected, so the user can copy it themselves.
+      const s = window.getSelection();
+      if (box.current && s) s.selectAllChildren(box.current);
+      setCopied("Selected");
+    }
+  };
+  return (
+    <div role="status" className="shrink-0 border-t bg-amber-500/10 px-3 py-2 text-sm">
+      <div className="flex items-center gap-1">
+        <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">Your text, not sent. Its card is gone{draft.title ? `: “${draft.title}”` : ""}</span>
+        <button type="button" className="min-h-9 shrink-0 rounded-full border border-foreground/40 px-3 text-xs font-semibold hover:bg-accent" onClick={() => void copy()}>
+          {copied ?? "Copy"}
+        </button>
+        <button type="button" className="min-h-9 min-w-9 shrink-0 rounded-full text-base hover:bg-accent" onClick={onDrop} aria-label="Drop this text">
+          ✕
+        </button>
+      </div>
+      <div ref={box} className="max-h-24 select-text overflow-y-auto whitespace-pre-wrap break-words">{draft.text}</div>
+    </div>
+  );
+}
 
 /** The fixed status line above the answer bar (one line, fixed height, cut with … ; nothing under it ever moves). */
 function StatusLine({ flash, last, chief, moved, onUndo, busy }: { flash: Flash | null; last: Outgoing | null; chief: string; moved: { title: string; at: number } | null; onUndo: () => void; busy: boolean }) {
@@ -656,7 +754,7 @@ function CardRow({ c, current, skipped, onPick }: { c: CardView; current: boolea
 // ------------------------------------------------------------------ one card
 type Answer = { kind: "option"; option: string } | { kind: "text"; text: string } | { kind: "dismiss"; reason?: string } | { kind: "items"; items: { label: string; answer: "yes" | "no" }[] };
 
-function CardScreen({ card, position, total, text, setText, composerSlot, notice, onAnswer, initialRows, onRows, moving, onMove, onAnswered, onOpenPage, onMore, reload }: { card: CardView; position: number; total: number; text: string; setText: (v: string) => void; composerSlot: HTMLElement | null; notice: { text: string; red: boolean } | null; onAnswer: (a: Answer, what: string) => boolean; initialRows?: Record<string, "yes" | "no">; onRows: (rows: Record<string, "yes" | "no">) => void; moving: boolean; onMove: () => void; onAnswered: (c: CardView, what: string) => void; onOpenPage: () => void; onMore: (more: boolean) => void; reload: () => Promise<void> }) {
+function CardScreen({ card, position, total, text, setText, onAsking, composerSlot, notice, onAnswer, initialRows, onRows, moving, onMove, onAnswered, onOpenPage, onMore, reload }: { card: CardView; position: number; total: number; text: string; setText: (v: string) => void; onAsking: (q: string | null) => void; composerSlot: HTMLElement | null; notice: { text: string; red: boolean } | null; onAnswer: (a: Answer, what: string) => boolean; initialRows?: Record<string, "yes" | "no">; onRows: (rows: Record<string, "yes" | "no">) => void; moving: boolean; onMove: () => void; onAnswered: (c: CardView, what: string) => void; onOpenPage: () => void; onMore: (more: boolean) => void; reload: () => Promise<void> }) {
   const rpc = useDeskRpc();
   const nav = useNav();
   const [busy, setBusy] = useState<string | null>(null);
@@ -693,33 +791,42 @@ function CardScreen({ card, position, total, text, setText, composerSlot, notice
   };
 
   /** The user's answer: the inbox moves on at once, and Desk records and sends it from there (onAnswer). */
+  const long = isLong(text, MAX_WRITTEN);
   const answer = (a: Answer, label: string) => {
-    if (inFlight.current) return;
+    if (inFlight.current || (long && (a.kind === "text" || a.kind === "dismiss"))) return;
     inFlight.current = true;
     // Not taken (a double tap's second tap, or offline before the tap): the card stays and can be answered.
     if (!onAnswer(a, a.kind === "text" ? "Your answer" : a.kind === "items" ? "Your choices" : a.kind === "dismiss" ? "Dismissed" : `“${label}”`)) inFlight.current = false;
   };
   const ask = async () => {
     const q = text.trim();
-    if (!q || inFlight.current) return;
+    if (!q || inFlight.current || long) return;
     inFlight.current = true;
     setBusy("ask");
     setError(null);
     setMaybeSent(false);
     // Kept in this browser until Desk confirms it, so a question isn't lost if the page closes mid-way.
-    const requestId = keepAsk(card.id, q);
+    const requestId = keepAsk(card.id, text);
+    onAsking(text);
+    if (card.kept?.text) writeDraft(`card:${card.id}`, { text: "", title: card.title });
+    else dropDraft(`card:${card.id}`);
     try {
       await tapCall(rpc, (id) => rpc.call("cardAsk", { id: card.id, text: q, requestId: id }), { ms: 40_000, what: "sending the question", status: setChecking, requestId });
       dropAsk(card.id);
-      setText("");
       void reload();
     } catch (e) {
-      // Not sent / failed: the text stays in the field. May have gone out: it is cleared, so it isn't sent twice.
-      if (e instanceof TapError && e.outcome === "maybe-sent") setText("");
-      dropAsk(card.id);
+      // Not sent / failed: the text stays in the field. May have gone out: it is out of the field, so it isn't sent
+      // twice, and shown with the reason (again after a reload, unless it turns up on the card).
+      const maybe = e instanceof TapError && e.outcome === "maybe-sent";
+      if (!maybe) {
+        dropAsk(card.id);
+        putBack(card.id, card.title, text);
+      }
       failed(e, "question");
+      if (maybe) setError(`${errText(e)} You asked: “${q}”`);
       void reload();
     } finally {
+      onAsking(null);
       inFlight.current = false;
       setBusy(null);
     }
@@ -734,6 +841,10 @@ function CardScreen({ card, position, total, text, setText, composerSlot, notice
     setMaybeSent(false);
     try {
       const r = await tapCall<CardView>(rpc, (requestId) => rpc.call("cardUnsure", { id: card.id, arrived, requestId }), { ms: 20_000, what: arrived ? "saying it arrived" : "saying it didn't arrive", status: setChecking });
+      const mine = keptAsks().find((k) => k.cardId === card.id && k.answer);
+      dropAsk(card.id);
+      if (arrived) dropCard(card.id);
+      else if (mine) putBack(card.id, card.title, mine.text); // it didn't arrive: the user's words are back in the field
       if (arrived) onAnswered(r, `“${card.unsure.answer.replace(/\s+/g, " ").slice(0, 60)}”`);
       else void reload();
     } catch (e) {
@@ -766,12 +877,13 @@ function CardScreen({ card, position, total, text, setText, composerSlot, notice
         aria-label="Answer in your own words, or ask"
         className="block min-h-10 w-full resize-none rounded-[20px] border bg-background px-3 py-[9px] text-[15px] leading-5 outline-none placeholder:text-muted-foreground focus:border-foreground/40"
       />
+      <TooLong text={text} max={MAX_WRITTEN} />
       {text.trim() ? (
         <div className="flex gap-2">
-          <button type="button" disabled={disabled} className={cn("min-h-10 flex-1 px-3", ANSWER_BTN)} onMouseDown={(e) => e.preventDefault()} onClick={ask}>
+          <button type="button" disabled={disabled || long} className={cn("min-h-10 flex-1 px-3", ANSWER_BTN)} onMouseDown={(e) => e.preventDefault()} onClick={ask}>
             {busy === "ask" ? "Sending…" : "Ask (card stays)"}
           </button>
-          <button type="button" disabled={disabled} className={cn("min-h-10 flex-1 px-3", ANSWER_BTN)} onMouseDown={(e) => e.preventDefault()} onClick={() => answer({ kind: "text", text: text.trim() }, "text")}>
+          <button type="button" disabled={disabled || long} className={cn("min-h-10 flex-1 px-3", ANSWER_BTN)} onMouseDown={(e) => e.preventDefault()} onClick={() => answer({ kind: "text", text: text.trim() }, "text")}>
             {busy === "text" ? "Sending…" : "Send as answer"}
           </button>
         </div>
@@ -920,12 +1032,12 @@ function CardScreen({ card, position, total, text, setText, composerSlot, notice
               </>
             )}
             {note ? (
-              <div role="alert" className="text-xs text-amber-700 dark:text-amber-300">
+              <AlertBox className="text-xs text-amber-700 dark:text-amber-300">
                 {note}{" "}
                 <button type="button" className="underline" onClick={() => setPlain("")}>
                   Show this card plainly
                 </button>
-              </div>
+              </AlertBox>
             ) : null}
             {told}
           </div>
@@ -939,7 +1051,7 @@ function CardScreen({ card, position, total, text, setText, composerSlot, notice
     <article className="flex flex-col gap-3 px-3 pb-6 pt-3">
       {composerSlot ? createPortal(composer, composerSlot) : null}
       {top}
-      {plain ? <div role="alert" className="rounded-lg border border-amber-500/50 bg-amber-500/10 px-3 py-2 text-sm text-amber-800 dark:text-amber-200">{plain}</div> : null}
+      {plain ? <AlertBox className="rounded-lg border border-amber-500/50 bg-amber-500/10 px-3 py-2 text-sm text-amber-800 dark:text-amber-200">{plain}</AlertBox> : null}
 
       {/* The context first: what this is about and why it is here now, before the card itself. */}
       {card.context ? <p className="whitespace-pre-line border-l-2 border-muted-foreground/40 pl-3 text-[14px] leading-snug text-muted-foreground">{card.context}</p> : null}
@@ -1055,7 +1167,8 @@ function ItemSheet({ item, index, count, value, disabled, onMark, pageLabel, onO
 function UnsureBox({ unsure, busy, disabled, onSettle }: { unsure: NonNullable<CardView["unsure"]>; busy: string | null; disabled: boolean; onSettle: (arrived: boolean) => void }) {
   const nav = useNav();
   return (
-    <div role="alert" className="flex flex-col gap-2 rounded-xl border border-amber-500/50 bg-amber-500/10 p-3 text-sm">
+    <AlertBox closeKey={String(unsure.since)} className="rounded-xl border border-amber-500/50 bg-amber-500/10 px-3 py-2 text-sm">
+      <div className="flex flex-col gap-2">
       <div>
         Not sure your answer “{unsure.answer}” arrived (bb didn't confirm, {when(unsure.since)}).{" "}
         {unsure.chat ? "Look in its chat." : "Desk doesn't know which chat it went to."}
@@ -1073,7 +1186,8 @@ function UnsureBox({ unsure, busy, disabled, onSettle }: { unsure: NonNullable<C
           {busy === "notArrived" ? "Saving…" : "It didn't arrive"}
         </button>
       </div>
-    </div>
+      </div>
+    </AlertBox>
   );
 }
 
@@ -1199,7 +1313,7 @@ function AllCards({ cards, later, atLater, current, skipped, onPick, onClose }: 
 }
 
 // ------------------------------------------------------------------ the card's page (Open)
-function CardPage({ cardId, title, onSent, onBack }: { cardId: string; title: string; onSent: () => void; onBack: () => void }) {
+function CardPage({ cardId, title, onSent, onArrived, onBack }: { cardId: string; title: string; onSent: () => void; onArrived: () => void; onBack: () => void }) {
   const rpc = useDeskRpc();
   const [card, setCard] = useState<CardFull | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -1222,6 +1336,7 @@ function CardPage({ cardId, title, onSent, onBack }: { cardId: string; title: st
         onSent();
         // Once per send; a lost reply is checked with Desk (within the page's own 30 s limit) instead of guessed.
         const c = await tapCall<CardView>(rpc, (requestId) => rpc.call("pageSend", { id: cardId, text, requestId }), { ms: 18_000, what: "sending", status: () => {}, settleMs: 9_000 });
+        onArrived();
         load();
         // What bb said: "queued" when its chat was busy (it answers after its turn), else "sent".
         return { delivery: c.answerDelivery === "queued" ? "queued" : "sent" };

@@ -7,6 +7,7 @@ import { useEffect } from "react";
 import { useBbNavigate } from "@get-bb/plugin-sdk/app";
 import { OPEN_FILE_EVENT, serverFile } from "./filelink.js";
 import { isFullScreen } from "./full.js";
+import { openOutside } from "./mac.js";
 
 const THREAD_ROUTE = /\/threads\/(thr_[a-z0-9]+)(?:\/|$)/;
 
@@ -73,7 +74,13 @@ export function DeskCatch() {
         openFile(file);
         return;
       }
-      if (url.origin !== window.location.origin) return;
+      if (url.origin !== window.location.origin) {
+        // The Mac app would open it in bb's side panel, over half of Desk. A phone and a browser open a new tab anyway.
+        if (!/^https?:$/.test(url.protocol) || !openOutside(url.href)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
       const m = THREAD_ROUTE.exec(url.pathname);
       if (!m) return;
       e.preventDefault();

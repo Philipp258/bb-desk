@@ -4,6 +4,7 @@
 // (a photo that loads late fills a box already sized). Until then Desk keeps its buttons hidden (onReady).
 // Links open outside Desk (a new tab), so Desk stays where it is. A face that comes out empty says so.
 import { useEffect, useRef, useState } from "react";
+import { AlertBox } from "../bits.js";
 import { openFrameLink } from "../filelink.js";
 import { clampFrameHeight, frameDocument, frameResult, frameThemeMessage, readFrameContentHeight, readFrameLinkRequest } from "../page/frame.js";
 import { appFontCss, useFrameTheme } from "../page/theme.js";
@@ -106,12 +107,12 @@ export function CardFace({ html, title, onReady }: { html: string; title: string
         ) : null}
       </div>
       {empty ? (
-        <div role="alert" className="rounded-lg border border-amber-500/50 bg-amber-500/10 px-3 py-2 text-sm text-amber-800 dark:text-amber-200">
+        <AlertBox className="rounded-lg border border-amber-500/50 bg-amber-500/10 px-3 py-2 text-sm text-amber-800 dark:text-amber-200">
           This card's own content came out empty or couldn't be shown.{" "}
           <button type="button" className="underline" onClick={() => setShowSource(!showSource)}>
             {showSource ? "Hide what the agent wrote" : "Show what the agent wrote"}
           </button>
-        </div>
+        </AlertBox>
       ) : null}
       {showSource ? <pre className="max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-md bg-muted p-2 text-xs">{html}</pre> : null}
     </div>

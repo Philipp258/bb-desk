@@ -50,7 +50,7 @@ export function VoiceApp() {
     return live.error ? <ErrorLine className="mx-3 my-2">The voice app's data couldn't be read: {live.error}</ErrorLine> : <Loader2 className="mx-auto my-8 size-5 animate-spin text-muted-foreground" aria-label="Loading" />;
   const errors = (
     <>
-      {live.error ? <ErrorLine className="mx-3 mb-2">Not up to date{live.loadedAt ? ` (read ${agoWords(live.loadedAt)})` : ""}: {live.error}</ErrorLine> : null}
+      {live.error ? <ErrorLine closeKey={live.error} className="mx-3 mb-2">Not up to date{live.loadedAt ? ` (read ${agoWords(live.loadedAt)})` : ""}: {live.error}</ErrorLine> : null}
       {d.intakeError ? <ErrorLine className="mx-3 mb-2">{d.intakeError}</ErrorLine> : null}
       {d.chiefError ? <ErrorLine className="mx-3 mb-2">{d.chiefError}</ErrorLine> : null}
       {d.tellError ? <ErrorLine className="mx-3 mb-2">{d.tellError}</ErrorLine> : null}

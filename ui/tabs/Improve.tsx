@@ -9,6 +9,8 @@ import type { ImproveView } from "../../src/improve";
 import { cn, ErrorLine, when } from "../bits.js";
 import { useLive, useNav } from "../data.js";
 import { CaseBody, CaseSign } from "./CaseBody.js";
+import { draftIds } from "../drafts.js";
+import { openWeb } from "../filelink.js";
 import { loc } from "../route.js";
 
 type View = "findings" | "cases" | "changes";
@@ -39,14 +41,15 @@ export function Improve() {
   const here = nav.locOf("improve");
   const view: View = (VIEWS.some((v) => v.id === here.params.v) ? here.params.v : "findings") as View;
   const setView = (v: View) => nav.go(loc("improve", [], v === "findings" ? {} : { v }), { replace: true });
-  const [open, setOpen] = useState<string | null>(null);
+  // A case the user had begun to answer is open again after a reload, with the user's words.
+  const [open, setOpen] = useState<string | null>(() => draftIds("case")[0] ?? null);
   const d = live.data;
   const toggle = (id: string) => setOpen((o) => (o === id ? null : id));
   const openLink = (l: string) => {
     const m = /^(thr_[A-Za-z0-9]+)/.exec(l);
     if (m) return nav.openChat(m[1]!);
     if (l.startsWith("card_")) return nav.openCard(l);
-    window.open(l, "_blank", "noopener");
+    openWeb(l);
   };
 
   return (

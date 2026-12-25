@@ -33,6 +33,8 @@ export type ChatRow = {
 };
 
 // ------------------------------------------------------------------ who wrote a message
+/** What the user's voice app adds: "[voice app: call]" or "[voice app: dictated]" in front, "[hands-free] [via link]" behind before. */
+const VOICE_MARKS = /\[(?:request:[^\]]*|voice app:[^\]]*|hands-free|via link)\]/g;
 /** Raised when `sender` changes: every chat read by an older reader is read again from its first message. */
 export const READER = 2;
 export type Sender = { who: "user" | "other" | "unclear"; text: string | null };
@@ -40,13 +42,14 @@ export type Sender = { who: "user" | "other" | "unclear"; text: string | null };
  * Who sent this message? bb records the sender, but a message an agent schedules (`bb thread tell … --send-at`) or a
  * script sends outside a chat is recorded exactly like one the user types: "user", no sending chat. So three answers:
  * - other: bb names another sender (an agent, bb, a job), it is the brief a chat was started with, or a tap on a card.
+ *   The first message of a chat the user started themselves in Desk is the user's (`own`), though bb records it like a brief.
  * - unclear: sent as "user", but the text opens like the notes scripts and agents leave, or another plugin sent it, or bb
  *   gave no sender at all. Never shown as the user's words, and never a reason to call the chat a helper the user didn't write in.
  * - the user: everything else sent as "user" by hand, and what the user types on a card or a task in Desk.
  */
-export function sender(data: Record<string, unknown>): Sender {
+export function sender(data: Record<string, unknown>, own = false): Sender {
   const is = (who: Sender["who"], text: string | null = null): Sender => ({ who, text });
-  if (data.senderThreadId || data.source === "spawn" || data.originPluginId === "automations") return is("other");
+  if (data.senderThreadId || (data.source === "spawn" && !own) || data.originPluginId === "automations") return is("other");
   if (data.initiator !== "user") return is(data.initiator ? "other" : "unclear");
   const input = Array.isArray(data.input) ? (data.input as { type?: string; text?: string }[]) : [];
   let t = input.map((i) => i.text ?? "").join(" ").trim();
@@ -56,8 +59,8 @@ export function sender(data: Record<string, unknown>): Sender {
       if (desk.index === 0 || /^(Tapped on|Rows marked on|Dismissed|Sent from the page)/.test(desk[1]!)) return is("other");
       t = t.slice(0, desk.index);
     }
-  } else if (data.originPluginId || /^(\[(?!request:)|Reminder \(self\)|Scheduled check by yourself|Continue \(self-queued\))/.test(t)) return is("unclear");
-  t = t.replace(/\[request:[^\]]*\]/g, " ").replace(/@thread:thr_\w+(#msg=\d+)?/g, " ").replace(/\s+/g, " ").trim();
+  } else if (data.originPluginId || /^(\[(?!request:|voice app:|hands-free\]|via link\])|Reminder \(self\)|Scheduled check by yourself|Continue \(self-queued\))/.test(t)) return is("unclear");
+  t = t.replace(VOICE_MARKS, " ").replace(/@thread:thr_\w+(#msg=\d+)?/g, " ").replace(/\s+/g, " ").trim();
   if (!t && !input.some((i) => i.type && i.type !== "text")) return is("unclear");
   // "Yes", "continue": the user wrote, but it doesn't say what the chat is about, so the line keeps their last fuller words.
   return is("user", t.split(" ").length >= 4 ? t.slice(0, 240) : null);
@@ -98,7 +101,9 @@ export class Chats {
   }
   /** sender(), but a message that waited with a send time is unclear: an agent's reminder and the user's own look the same. */
   private from(chat: string, e: BbEvent): Sender {
-    const s = sender(e.data);
+    const own = e.data.source === "spawn" && this.store.isOwnChat(chat);
+    const s = sender(e.data, own);
+    if (own) return s;
     const request = typeof e.data.requestId === "string" ? e.data.requestId : null;
     if (s.who !== "user" || !request) return s;
     const parts = (Array.isArray(e.data.input) ? e.data.input : []) as { type?: string; text?: string }[];

@@ -1,5 +1,6 @@
 // The app's calls (frontend ↔ server). Inputs are checked here; the store checks the rest. Output shapes are the
 // types in views.ts (kept as z.any() on the wire; views.ts is the one definition both sides import).
+import { DOOR } from "./limits.js";
 import { defineRpcContract } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import { RANGES } from "./usage.js";
@@ -22,7 +23,7 @@ export const rpcContract = defineRpcContract({
   inboxAll: { input: z.null(), output: z.any() },
   /** Later on a card, and back into the inbox; `kept`: what the user had typed or marked on it. Not an answer. */
   cardLater: {
-    input: z.object({ id: cardId, later: z.boolean(), kept: z.object({ text: z.string().max(20000), rows: z.record(z.string().max(200), z.enum(["yes", "no"])) }).strict().optional() }).strict(),
+    input: z.object({ id: cardId, later: z.boolean(), kept: z.object({ text: z.string().max(DOOR), rows: z.record(z.string().max(200), z.enum(["yes", "no"])) }).strict().optional() }).strict(),
     output: z.any(),
   },
   /** One card in full: with its page HTML and what its page sent or saved. */
@@ -44,9 +45,9 @@ export const rpcContract = defineRpcContract({
         requestId: requestId.optional(),
         answer: z.discriminatedUnion("kind", [
           z.object({ kind: z.literal("option"), option: z.string().min(1).max(200) }),
-          z.object({ kind: z.literal("text"), text: z.string().min(1).max(20000) }),
+          z.object({ kind: z.literal("text"), text: z.string().min(1).max(DOOR) }),
           // "Dismiss" on every card, the reason optional.
-          z.object({ kind: z.literal("dismiss"), reason: z.string().max(20000).optional() }),
+          z.object({ kind: z.literal("dismiss"), reason: z.string().max(DOOR).optional() }),
           z.object({ kind: z.literal("items"), items: z.array(z.object({ label: z.string().max(200), answer: z.enum(["yes", "no"]) })).min(1).max(60) }),
         ]),
       })
@@ -54,7 +55,7 @@ export const rpcContract = defineRpcContract({
     output: z.any(),
   },
   /** A question on a card: goes to its responsible chat; the reply shows under the card. */
-  cardAsk: { input: z.object({ id: cardId, text: z.string().min(1).max(20000), requestId: requestId.optional() }).strict(), output: z.any() },
+  cardAsk: { input: z.object({ id: cardId, text: z.string().min(1).max(DOOR), requestId: requestId.optional() }).strict(), output: z.any() },
   /** The user has seen the answers on this card (the "answer ready" marker goes). */
   /**
    * What became of a tap that carried this request id, after the page lost the reply:
@@ -65,7 +66,7 @@ export const rpcContract = defineRpcContract({
   requestState: { input: z.object({ requestId }).strict(), output: z.any() },
   cardSeen: { input: z.object({ id: cardId }).strict(), output: ok },
   /** From the card's page (Open): bb.send answers the card; bb.save keeps a value for the page. */
-  pageSend: { input: z.object({ id: cardId, text: z.string().min(1).max(20000), requestId: requestId.optional() }).strict(), output: z.any() },
+  pageSend: { input: z.object({ id: cardId, text: z.string().min(1).max(DOOR), requestId: requestId.optional() }).strict(), output: z.any() },
   pageSave: { input: z.object({ id: cardId, value: z.any() }).strict(), output: ok },
   /** Topics and every task (open and done, without logs). */
   tasks: { input: z.null(), output: z.any() },
@@ -81,8 +82,9 @@ export const rpcContract = defineRpcContract({
         priority: z.enum(["now", "soon", "later"]).optional(),
         due: z.string().max(20).nullable().optional(),
         backOn: z.string().max(20).nullable().optional(),
-        description: z.string().max(20000).nullable().optional(),
+        description: z.string().max(DOOR).nullable().optional(),
         owner: z.enum(["you", "agent"]).optional(),
+        requestId: requestId.optional(),
       })
       .strict(),
     output: z.any(),
@@ -103,19 +105,24 @@ export const rpcContract = defineRpcContract({
         due: z.string().max(20).nullable().optional(),
         backOn: z.string().max(20).nullable().optional(),
         responsible: threadId.nullable().optional(),
-        notes: z.string().max(22000).nullable().optional(),
+        notes: z.string().max(DOOR).nullable().optional(),
       })
       .strict(),
     output: z.any(),
   },
   /** "Still right": the user confirms where it stands (the task stops looking old). */
   taskConfirm: { input: z.object({ id: taskId }).strict(), output: z.any() },
-  taskClose: { input: z.object({ id: taskId, note: z.string().max(1000).optional() }).strict(), output: z.any() },
+  taskClose: { input: z.object({ id: taskId, note: z.string().max(DOOR).optional() }).strict(), output: z.any() },
   taskReopen: { input: z.object({ id: taskId }).strict(), output: z.any() },
   /** "Tell it what changed": goes to the task's responsible chat (or the chief) and into its log. */
-  taskTell: { input: z.object({ id: taskId, text: z.string().min(1).max(20000), requestId: requestId.optional() }).strict(), output: z.any() },
+  taskTell: { input: z.object({ id: taskId, text: z.string().min(1).max(DOOR), requestId: requestId.optional() }).strict(), output: z.any() },
   /** Regular jobs (bb automations) with schedule, next run, last result, their task. */
   jobs: { input: z.null(), output: z.any() },
+  /** A chat the user starts: a child of the chief if there is one, with the message the user wrote. */
+  chatCreate: {
+    input: z.object({ title: z.string().max(200).optional(), prompt: z.string().min(1).max(DOOR), requestId }).strict(),
+    output: z.any(),
+  },
   /** Which task each chat works on, and which tasks each chat is responsible for. */
   chatLinks: { input: z.null(), output: z.any() },
   /** The chat the user last had open (kept on the server, so it survives a reload or another device). */
@@ -150,11 +157,12 @@ export const rpcContract = defineRpcContract({
       .strict(),
     output: z.any(),
   },
-  setLastChat: { input: z.object({ threadId }).strict(), output: ok },
+  /** `late`: what went wrong on the tries before this one, for the log. */
+  setLastChat: { input: z.object({ threadId, late: z.string().max(500).optional() }).strict(), output: ok },
   /** Knowledge: what exists (profile, rules, notes by folder, skills), one file, a search. */
   improve: { input: z.null(), output: z.any() },
   /** The user's verdict on a case (null: undo); `seen` is the one their page showed. */
-  caseJudge: { input: z.object({ id: z.string().regex(/^case_[A-Za-z0-9]+$/), verdict: z.enum(["right", "not right", "talk"]).nullable(), seen: z.enum(["right", "not right", "talk"]).nullable(), words: z.string().max(8000).optional(), requestId: requestId.optional() }).strict(), output: z.any() },
+  caseJudge: { input: z.object({ id: z.string().regex(/^case_[A-Za-z0-9]+$/), verdict: z.enum(["right", "not right", "talk"]).nullable(), seen: z.enum(["right", "not right", "talk"]).nullable(), words: z.string().max(DOOR).optional(), requestId: requestId.optional() }).strict(), output: z.any() },
   /** `fresh`: read the files again before answering (else the kept list, checked behind the answer). */
   knowledge: { input: z.object({ fresh: z.boolean().optional() }).strict().nullable(), output: z.any() },
   knowledgeFile: { input: z.object({ path: z.string().min(1).max(1000) }).strict(), output: z.any() },

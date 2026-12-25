@@ -2,7 +2,8 @@
 // chat, chats started under a task's chat inheriting it, dates becoming cards, failed job runs becoming cards,
 // archived responsible chats handing over to the chief, and answers to questions on cards read back from the chat.
 // bb is reached only through the small `Bb` interface below, so tests can stand in for it.
-import { Conflict, Invalid, MAX_TITLE, NotFound, Store, type Actor, type Card, type ItemAnswer, type TaskRow } from "./store.js";
+import { Conflict, Invalid, MAX_TITLE, NotFound, Store, type Actor, type Card, type ItemAnswer, type TaskRow, text } from "./store.js";
+import { MAX_WRITTEN } from "./limits.js";
 
 export type ThreadInfo = {
   id: string;
@@ -36,7 +37,7 @@ export type TimelineCursor = { anchorId: string; anchorSeq: number };
 export interface Bb {
   thread(id: string): Promise<ThreadInfo | null>;
   send(threadId: string, text: string): Promise<"sent" | "queued">;
-  spawn(args: { projectId: string; environmentId: string | null; parentThreadId: string | null; title: string; prompt: string; model: string; reasoningLevel: string; permissionMode: string; serviceTier: string; providerId: string; taskId: string }): Promise<string>;
+  spawn(args: { projectId: string; environmentId: string | null; parentThreadId: string | null; title: string; prompt: string; model: string; reasoningLevel: string; permissionMode: string; serviceTier: string; providerId: string; taskId?: string; skipInherit?: boolean }): Promise<string>;
   /** One page of a chat's timeline, newest first page without a cursor; `older` reads the page before it. */
   timeline(threadId: string, older?: TimelineCursor | null): Promise<{ rows: TimelineRow[]; older: TimelineCursor | null }>;
   automations(): Promise<Automation[]>;
@@ -54,6 +55,19 @@ export type Settings = {
 };
 
 const q = (s: string) => `“${s.replace(/[“”]/g, '"')}”`;
+
+/** bb's own id for chats without a project, the same in every bb. */
+const PERSONAL_PROJECT = "proj_personal";
+
+/**
+ * What a brand-new chat is linked to. `skip`: the user started it themselves, so it has no task.
+ * `{ task }`: task start put that task on the chat. `inherit`: the parent's task.
+ */
+export function linkForNewChat(meta: { task?: unknown; skipInherit?: unknown } | null | undefined): "skip" | "inherit" | { task: string } {
+  if (meta?.skipInherit === true) return "skip";
+  if (typeof meta?.task === "string" && meta.task) return { task: meta.task };
+  return "inherit";
+}
 
 export class Desk {
   constructor(
@@ -128,11 +142,11 @@ export class Desk {
     } else if (a.kind === "dismiss") {
       const why = (a.reason ?? "").trim();
       answer = why ? `Dismissed: ${why}` : "Dismissed";
-      if (answer.length > 20_000) throw new Invalid(`The reason is too long (${why.length} characters).`);
+      if (answer.length > MAX_WRITTEN + 20) throw new Invalid(`The reason is too long (${why.length} characters, at most ${MAX_WRITTEN}).`);
     } else {
       answer = a.text.trim();
       if (!answer) throw new Invalid("The answer is empty.");
-      if (answer.length > 20_000) throw new Invalid(`The answer is too long (${answer.length} characters, at most 20,000).`);
+      if (answer.length > MAX_WRITTEN) throw new Invalid(`The answer is too long (${answer.length} characters, at most ${MAX_WRITTEN}).`);
     }
     // Plain facts handled by code: a card the plugin made for a date answers itself.
     if ((card.source === "due" || card.source === "back" || card.source === "job") && (a.kind === "option" || a.kind === "dismiss")) return this.answerOwn(card, answer);
@@ -311,6 +325,7 @@ export class Desk {
     const task = this.store.mustTask(taskId);
     const s = txt.trim();
     if (!s) throw new Invalid("Nothing to tell: the text is empty.");
+    text(s, "The message", MAX_WRITTEN);
     const target = await this.taskTarget(task);
     const delivery = await this.bb.send(target, deskNote(s, `Written on the screen of the task ${q(task.title)}, under "Tell it what changed". (${task.id})`));
     this.store.log("told", `You said: ${s.slice(0, 500)} (to ${target}${delivery === "queued" ? ", queued" : ""})`, "user", { task: task.id });
@@ -433,9 +448,49 @@ export class Desk {
     return { task: this.store.task(task.id)!, thread: threadId, note };
   }
 
+  /**
+   * A chat the user starts in Desk: a child of the chief, in the chief's project and folder. While no chief is set it
+   * stands on its own, in bb's personal project (what bb uses for "no project").
+   * The first message is the user's words only. It is not linked to the chief's task.
+   */
+  async startChat(args: { title?: string; prompt: string }): Promise<{ thread: string; title: string }> {
+    const prompt = args.prompt.trim();
+    if (!prompt) throw new Invalid("The new chat needs a first message.");
+    text(prompt, "The first message", MAX_WRITTEN);
+    const chief = this.chief ? await this.usable(this.chief) : null;
+    if (this.chief && !chief) throw new NotFound("The chief's chat isn't there (archived or deleted), so no chat was started. `bb desk setup` in another chat makes that one the chief.");
+    if (chief && !chief.projectId) throw new Invalid("The chief's chat has no project, so no chat was started.");
+    const rawTitle = args.title?.trim() || prompt.split("\n").find((l) => l.trim()) || "Chat";
+    const title = rawTitle.slice(0, 200);
+    const s = this.settings();
+    const thread = await this.bb
+      .spawn({
+        projectId: chief?.projectId ?? PERSONAL_PROJECT,
+        environmentId: chief?.environmentId ?? null,
+        parentThreadId: chief?.id ?? null,
+        title,
+        prompt,
+        model: s.childModel,
+        reasoningLevel: s.childReasoning,
+        permissionMode: s.childPermission,
+        serviceTier: s.childTier,
+        providerId: s.childProvider,
+        skipInherit: true,
+      })
+      .catch((e: unknown) => {
+        const m = e instanceof Error ? e.message : String(e);
+        // bb gave no clear answer, so the chat may exist: said so (the page keeps the user's text apart), never "not started".
+        if (e instanceof Unsure || /ECONNRESET|socket hang up|EPIPE|aborted|timed? ?out|didn't return/i.test(m)) throw new Unsure(`${NOT_SURE} the chat was started (${m}). Look in the list before starting it again.`);
+        throw new Invalid(m);
+      });
+    this.store.markOwnChat(thread);
+    this.bb.changed();
+    return { thread, title };
+  }
+
   /** A chat started under a task's chat gets that task (nearest linked ancestor). */
   async inherit(threadId: string, parentId: string | null) {
-    if (!parentId || this.store.chatTask(threadId)) return null;
+    if (!parentId || this.store.chatTask(threadId) || this.store.isOwnChat(threadId)) return null;
     let cur: string | null = parentId;
     for (let depth = 0; cur && depth < 20; depth++) {
       const t = this.store.chatTask(cur);
@@ -444,6 +499,7 @@ export class Desk {
         this.bb.changed();
         return t;
       }
+      if (this.store.isOwnChat(cur)) return null; // the user started it without a task: nothing from above it
       const info: ThreadInfo | null = await this.bb.thread(cur).catch(() => null);
       cur = info?.parentThreadId ?? null;
     }
@@ -577,6 +633,8 @@ export const deskNote = (words: string, context: string) => `${words}\n\n---\n[D
 
 /** bb didn't say whether a message arrived (no answer in time, the connection broke): it may have. */
 export class Unsure extends Error {}
+/** How a message to the user begins when something may have gone out; the app knows it by this (ui/drafts.ts). */
+export const NOT_SURE = "Not sure whether";
 
 /** A title Desk builds from a task's title, cut (with …) to fit a card's title. */
 export function fitTitle(before: string, title: string, after: string): string {

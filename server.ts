@@ -5,7 +5,7 @@
 import { PluginCliError, experimental_BbHttpError as BbHttpError, type BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import { Conflict, Invalid, NotFound, Store } from "./src/store.js";
-import { Desk, Unsure, shortName, type Automation, type AutomationRun, type Bb, type Settings, type ThreadInfo, type TimelineRow } from "./src/desk.js";
+import { Desk, Unsure, linkForNewChat, shortName, type Automation, type AutomationRun, type Bb, type Settings, type ThreadInfo, type TimelineRow } from "./src/desk.js";
 import { deskCli } from "./src/cli.js";
 import { rpcContract } from "./src/rpc.js";
 import { once, requestRef, requestState } from "./src/once.js";
@@ -54,7 +54,7 @@ export default async function plugin(bb: BbPluginApi) {
     usageCall: { type: "boolean", label: "Usage: when bb can't read how full Claude's limits are, let Claude Code make one tiny call to find out (about 1,000 tokens of the smallest model, at most every 5 minutes, only while chats use Claude)", default: false },
     usageCallModel: { type: "string", label: "Usage: the model for that call", default: "claude-haiku-5-5" },
     usageKeyFiles: { type: "string", label: "Usage: files with the keys of pay-per-use services (one per line, NAME=key inside; OPENROUTER_API_KEY and ELEVENLABS_API_KEY can be asked what was spent)", default: "" },
-    childModel: { type: "string", label: "Model for chats started with bb desk task start (empty: bb's default)", default: "" },
+    childModel: { type: "string", label: "Model for a new chat, one you start or one started with a task (empty: bb's default)", default: "" },
     childReasoning: { type: "string", label: "Reasoning level for those chats (empty: bb's default)", default: "" },
     childPermission: { type: "string", label: "Permission mode for those chats (empty: bb's default)", default: "" },
     childTier: { type: "string", label: "Service tier for those chats (empty: bb's default)", default: "" },
@@ -178,7 +178,7 @@ export default async function plugin(bb: BbPluginApi) {
         ...(a.reasoningLevel ? { reasoningLevel: a.reasoningLevel } : {}),
         ...(a.permissionMode ? { permissionMode: a.permissionMode } : {}),
         ...(a.serviceTier ? { serviceTier: a.serviceTier } : {}),
-        pluginMetadata: { task: a.taskId },
+        ...(a.taskId || a.skipInherit ? { pluginMetadata: { ...(a.taskId ? { task: a.taskId } : {}), ...(a.skipInherit ? { skipInherit: true } : {}) } } : {}),
       } as never)) as unknown as Record<string, unknown>;
       const t = (r && "thread" in r && r.thread ? r.thread : r) as Record<string, unknown>;
       if (!t?.id) throw new Error(`bb didn't return the new chat's id (${JSON.stringify(r).slice(0, 200)})`);
@@ -441,7 +441,7 @@ export default async function plugin(bb: BbPluginApi) {
     }),
     tasks: () => tasksView(store),
     task: ({ id }) => plain(() => taskDetail(store, store.mustTask(id))),
-    taskCreate: (i) => plain(() => {
+    taskCreate: ({ requestId, ...i }) => tap(requestId, "taskCreate", requestRef("new", i), () => {
       const t = store.createTask({ title: i.title, topic: i.topic ?? undefined, parent: i.parent ?? undefined, priority: i.priority, due: i.due ?? undefined, backOn: i.backOn ?? undefined, description: i.description ?? undefined, owner: i.owner ?? "you" }, "user");
       changed();
       return taskSummary(store, t);
@@ -471,6 +471,7 @@ export default async function plugin(bb: BbPluginApi) {
     }),
     taskTell: ({ id, text, requestId }) => tap(requestId, "taskTell", requestRef(id, text), () => desk.tellTask(id, text)),
     jobs: () => readJobs(),
+    chatCreate: ({ title, prompt, requestId }) => tap(requestId, "chatCreate", requestRef("new-chat", { title: title ?? "", prompt }), () => desk.startChat({ title, prompt })),
     chatLinks: () => chatLinks(store, deskSettings().chief),
     lastChat: async () => ({ threadId: ((await bb.storage.kv.get<string>("lastChat")) ?? null) as string | null }),
     chatList: ({ before }) => plain(() => {
@@ -499,7 +500,8 @@ export default async function plugin(bb: BbPluginApi) {
       return r;
     }),
     voiceEvents: (f) => plain(() => voice.events(f)),
-    setLastChat: async ({ threadId }) => {
+    setLastChat: async ({ threadId, late }) => {
+      if (late) bb.log.warn(`the last open chat was remembered late: ${late}`);
       await bb.storage.kv.set("lastChat", threadId);
       return { ok: true as const };
     },
@@ -553,12 +555,18 @@ export default async function plugin(bb: BbPluginApi) {
       safely("a new chat inheriting its task", async () => {
         // A chat started by task start carries its task in Desk's metadata on the thread: linked to that task
         // directly, in one step (not first to the parent's task and then moved).
-        const meta = (await bb.sdk.threads.getPluginMetadata({ threadId: String(t.id), pluginId: "desk" }).catch(() => ({}))) as Record<string, unknown>;
-        const seeded = typeof meta?.task === "string" ? store.task(meta.task) : undefined;
-        if (seeded) {
-          store.linkChat(String(t.id), seeded.id, "start", "desk", true);
-          changed();
-          return seeded;
+        const read = () => bb.sdk.threads.getPluginMetadata({ threadId: String(t.id), pluginId: "desk" });
+        const meta = (await read().catch(() => new Promise((r) => setTimeout(r, 1500)).then(read)).catch(() => ({}))) as Record<string, unknown>;
+        const how = linkForNewChat(meta);
+        // A chat the user started themselves carries no task: the chief's chat is linked to whatever it works on, and that must not spread.
+        if (how === "skip") return store.markOwnChat(String(t.id));
+        if (typeof how === "object") {
+          const seeded = store.task(how.task);
+          if (seeded) {
+            store.linkChat(String(t.id), seeded.id, "start", "desk", true);
+            changed();
+            return seeded;
+          }
         }
         return desk.inherit(String(t.id), (t.parentThreadId as string | null) ?? null);
       });

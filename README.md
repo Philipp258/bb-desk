@@ -37,7 +37,7 @@ Agents make the tasks and cards themselves, and you can add tasks too. For examp
 | Tab | What it is for |
 |---|---|
 | **Inbox** | The cards waiting for you, one at a time: a find, a question, a draft, a result. Each starts with what it is about. Answer with a tap or in your own words, ask something on the card, go on to the next one, or put it on a list for later. |
-| **Chat** | The chats, with those working right now on top. Also here: the jobs that run on a schedule (bb calls them automations), and how much of your plan the agents have used. |
+| **Chat** | The chats, with those working right now on top. **+** starts a new one, below the chief if you have set one. Also here: the jobs that run on a schedule (bb calls them automations), and how much of your plan the agents have used. |
 | **Tasks** | Everything being tracked, grouped under topics such as Home or Work: who has it (you or an agent), how urgent, where it stands. |
 | **Knowledge** | What your agents know and are told: your notes, their rules and skills, and what Claude Code and other plugins add. To read, not to edit. |
 | **Improve** | How your agents get better: what went well or wrong (findings), the findings you kept as examples to learn from (cases), and what was changed because of them. Empty until you [set it up](#improve). |

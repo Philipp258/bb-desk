@@ -6,6 +6,14 @@ import { Store } from "../src/store.js";
 const m = (text: string, o: Record<string, unknown> = {}) => sender({ direction: "outbound", senderThreadId: null, senderUserId: "usr_1", target: { kind: "thread-start" }, source: "tell", initiator: "user", input: [{ type: "text", text }], ...o });
 describe("the user's own words", () => {
   it("takes what the user typed in a chat, without the voice app's tag", () => expect(m("Can you check the printer again?\n\n[request: ab12cd]")).toEqual({ who: "user", text: "Can you check the printer again?" }));
+  it.each([
+    ["a call, new form", "[voice app: call] [request: ab12cd] Can you check the printer again?"],
+    ["dictated, new form", "[voice app: dictated] [request: ab12cd]\nCan you check the printer again?"],
+    ["a call, old form", "Can you check the printer again?\n\n[hands-free] [via link] [request: ab12cd]"],
+    ["dictated, old form", "Can you check the printer again?\n\n[via link] [request: ab12cd]"],
+    ["a call, oldest form", "[hands-free] Can you check the printer again? [request: ab12cd]"],
+  ])("takes what the user said to the voice app, without its marks: %s", (_n, t) => expect(m(t)).toEqual({ who: "user", text: "Can you check the printer again?" }));
+  it("other brackets the user wrote stay", () => expect(m("[voice app: call] [request: a1] Put [milk] and [call: later] on it").text).toBe("Put [milk] and [call: later] on it"));
   it("a short reply counts as writing but not as what the chat is about", () => expect(m("Yes")).toEqual({ who: "user", text: null }));
   it("takes the user's answer typed on a card, without Desk's context", () => expect(m("Use the original for both\n\n---\n[Desk] Answer to your card “X” in task “Y”.", { originPluginId: "desk" }).text).toBe("Use the original for both"));
   it.each([
@@ -28,6 +36,20 @@ describe("the user's own words", () => {
     ["nothing in it", "", {}],
   ])("can't tell: %s", (_n, t, o) => expect(m(t, o)).toEqual({ who: "unclear", text: null }));
   it("a picture without text is the user's", () => expect(sender({ source: "tell", initiator: "user", input: [{ type: "localImage" }] })).toEqual({ who: "user", text: null }));
+});
+
+describe("a chat the user started in Desk", () => {
+  it("counts its first message as the user's, also when it was read before Desk knew", async () => {
+    const store = new Store(new Database(":memory:"));
+    const at = Date.UTC(2026, 11, 24);
+    const t = (id: string): BbThread => ({ id, title: id, titleFallback: null, parentThreadId: "chief", originPluginId: "desk", visibility: "visible", status: "idle", createdAt: at, updatedAt: at, archivedAt: null, deletedAt: null, hasPendingInteraction: false, queuedWork: null, background: 0 });
+    const first: BbEvent = { seq: 1, type: "client/turn/requested", createdAt: at, data: { source: "spawn", initiator: "user", originPluginId: "desk", senderThreadId: null, input: [{ type: "text", text: "Find me a quiet place to read" }] } };
+    const chats = new Chats(store, { list: async (a) => (a ? [] : [t("mine"), t("helper")]), byIds: async () => [], events: async (_id, after) => (after ? [] : [first]) }, () => {}, () => CHAT_RULES, () => at + 20 * 3600_000);
+    expect((await chats.old("chief", [])).archive.map((x) => x.id).sort()).toEqual(["helper", "mine"]);
+    store.markOwnChat("mine");
+    expect((await chats.old("chief", [])).archive.map((x) => x.id)).toEqual(["helper"]);
+    expect(chats.list("chief").recent).toMatchObject([{ id: "mine", about: { kind: "you", text: "Find me a quiet place to read" } }]);
+  });
 });
 
 describe("what the cleanup may archive", () => {

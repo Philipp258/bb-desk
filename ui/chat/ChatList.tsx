@@ -2,7 +2,7 @@
 // wrote in it or it had something for the user: Recent, a divider, Older without an end. A chat's parent is a small label.
 // Jobs and Usage are views of their own beside it. What a row says comes from Desk's server (src/chats.ts); whether a
 // chat works, waits or failed comes live from bb. Signs instead of sentences.
-import { AlertTriangle, AudioLines, CircleHelp, CornerLeftUp, Loader2, MessagesSquare, Repeat, Search, Sigma, Star, X } from "lucide-react";
+import { AlertTriangle, AudioLines, CircleHelp, CornerLeftUp, Loader2, MessagesSquare, Plus, Repeat, Search, Sigma, Star, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import type { ChatListView } from "../../src/chats";
 import { cn, ErrorLine, Note } from "../bits.js";
@@ -16,7 +16,7 @@ type Row = Omit<ChatListView["recent"][number], "about"> & { about: { kind: stri
 type Ctx = { live: Map<string, Thread>; info: Map<string, ChatInfo>; current: string | null; chief: string; now: number; onOpen: (id: string) => void };
 type View = "chats" | "jobs" | "voice";
 
-export function ChatList(props: { tree: Tree; status: "error" | "loading" | "ready"; info: Map<string, ChatInfo>; linksError: string | null; chief: string; current: string | null; onOpen: (id: string) => void; onUsage: () => void; onClose?: () => void }) {
+export function ChatList(props: { tree: Tree; status: "error" | "loading" | "ready"; info: Map<string, ChatInfo>; linksError: string | null; chief: string; current: string | null; onOpen: (id: string) => void; onNew: () => void; newFailed: boolean; onUsage: () => void; onClose?: () => void }) {
   const { tree, info, chief, current, onOpen, onClose } = props;
   const now = useNow();
   const [view, setView] = useState<View>("chats");
@@ -24,7 +24,7 @@ export function ChatList(props: { tree: Tree; status: "error" | "loading" | "rea
   const ctx: Ctx = { live: tree.byId, info, current, chief, now, onOpen };
   const failedJobs = tree.jobs.reduce((n, j) => n + j.failedToday.length, 0);
   const tab = (v: View, icon: ReactNode, label: string, sign?: ReactNode) => (
-    <button type="button" role="tab" aria-selected={view === v} onClick={() => setView(v)} className={cn("flex h-9 items-center whitespace-nowrap rounded-full text-sm", onClose ? "gap-1.5 px-3" : "gap-1 px-2" /* the 340 px column on a computer */, view === v ? "bg-accent font-semibold" : "text-muted-foreground hover:bg-accent/50")}>
+    <button type="button" role="tab" aria-selected={view === v} onClick={() => setView(v)} className={cn("flex h-9 items-center whitespace-nowrap rounded-full text-sm", onClose ? "gap-1 px-2.5" : "gap-1 px-2" /* the 340 px column on a computer */, view === v ? "bg-accent font-semibold" : "text-muted-foreground hover:bg-accent/50")}>
       {icon} {label} {sign}
     </button>
   );
@@ -35,7 +35,7 @@ export function ChatList(props: { tree: Tree; status: "error" | "loading" | "rea
         {tab("jobs", <Repeat className="size-4" />, "Jobs", failedJobs ? <span className="text-xs font-semibold text-destructive" aria-label={`${failedJobs} failed today`}>{failedJobs}</span> : null)}
         {tab("voice", <AudioLines className="size-4" />, "Voice")}
         {/* Not a view of this list but a page of its own. */}
-        <button type="button" onClick={props.onUsage} className={cn("flex h-9 items-center whitespace-nowrap rounded-full text-sm text-muted-foreground hover:bg-accent/50", onClose ? "gap-1.5 px-3" : "gap-1 px-2")}>
+        <button type="button" onClick={props.onUsage} className={cn("flex h-9 items-center whitespace-nowrap rounded-full text-sm text-muted-foreground hover:bg-accent/50", onClose ? "gap-1 px-2.5" : "gap-1 px-2")}>
           <Sigma className="size-4" /> Usage
         </button>
         <span className="flex-1" />
@@ -46,8 +46,8 @@ export function ChatList(props: { tree: Tree; status: "error" | "loading" | "rea
         ) : null}
       </div>
       {view === "chats" ? (
-        <div className="px-3 pb-2 pt-1">
-          <label className="flex h-10 items-center gap-2 rounded-full border bg-card px-3 focus-within:ring-2 focus-within:ring-ring">
+        <div className="flex items-center gap-1 px-3 pb-2 pt-1">
+          <label className="flex h-10 min-w-0 flex-1 items-center gap-2 rounded-full border bg-card px-3 focus-within:ring-2 focus-within:ring-ring">
             <Search className="size-4 shrink-0 text-muted-foreground" />
             <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search" aria-label="Search chats" className="min-w-0 flex-1 bg-transparent text-[15px] outline-none placeholder:text-muted-foreground" />
             {q ? (
@@ -56,6 +56,11 @@ export function ChatList(props: { tree: Tree; status: "error" | "loading" | "rea
               </button>
             ) : null}
           </label>
+          {/* Beside the search: the row above has no room for it on a phone. */}
+          <button type="button" onClick={props.onNew} aria-label="New chat" className="relative flex size-10 shrink-0 items-center justify-center rounded-full hover:bg-accent">
+            <Plus className="size-5" />
+            {props.newFailed ? <span className="absolute right-1 top-1 size-2.5 rounded-full bg-red-600" aria-label="the last start failed" /> : null}
+          </button>
         </div>
       ) : null}
       <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain pb-4">

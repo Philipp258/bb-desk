@@ -1,9 +1,12 @@
 // "+ New": a task of the user's own (title, topic, priority, due date, description). One send; the button is off while
-// it runs; a failure stays on screen with what the user typed.
+// it runs; a failure stays on screen with what the user typed. What the user typed is kept until the task is made or the user taps Cancel.
 import { useState } from "react";
 import type { TaskSummary, TasksView } from "../../src/views";
-import { cn, ErrorLine } from "../bits.js";
-import { errText, useDeskRpc, withTimeout } from "../data.js";
+import { cn, ErrorLine, isLong, TooLong } from "../bits.js";
+import { MAX_TITLE, MAX_TOPIC, MAX_WRITTEN } from "../../src/limits.js";
+import { errText, TapError, tapCall, useDeskRpc } from "../data.js";
+import { dropDraft, dropSent, markSent, useDraft, useSent, writeDraft } from "../drafts.js";
+import { SentBox } from "../SentBox.js";
 
 export const inputCls = "w-full rounded-xl border border-border bg-card px-3 text-[15px] outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500";
 
@@ -30,29 +33,50 @@ export function PriorityPicker({ value, onChange, disabled }: { value: "now" | "
   );
 }
 
+type Form = { title: string; topic: string; priority: "now" | "soon" | "later" | null; due: string; dueTime: string; description: string };
+
 export function NewTask({ view, parent, onCreated, onCancel }: { view?: TasksView; parent?: TaskSummary; onCreated: (t: TaskSummary) => void; onCancel: () => void }) {
   const rpc = useDeskRpc();
-  const [title, setTitle] = useState("");
-  const [topic, setTopic] = useState(parent?.topic ?? "");
-  // Nothing preselected: the user picks the priority (no silent default).
-  const [priority, setPriority] = useState<"now" | "soon" | "later" | null>(null);
-  const [due, setDue] = useState("");
-  const [dueTime, setDueTime] = useState("");
-  const [description, setDescription] = useState("");
+  const key = `newtask:${parent?.id ?? ""}`;
+  // Nothing preselected as priority: the user picks it (no silent default).
+  const empty: Form = { title: "", topic: parent?.topic ?? "", priority: null, due: "", dueTime: "", description: "" };
+  const [draft, setDraft] = useDraft<Form>(key);
+  /** The form as it is being sent: it stays on screen, but is no longer an unsent draft. */
+  const [out, setOut] = useState<Form | null>(null);
+  const form = out ?? draft ?? empty;
+  const { title, topic, priority, due, dueTime, description } = form;
+  const set = (f: Partial<Form>) => {
+    if (out) return;
+    const n = { ...form, ...f };
+    setDraft(JSON.stringify(n) === JSON.stringify(empty) ? undefined : n);
+  };
+  const setTitle = (title: string) => set({ title });
+  const setTopic = (topic: string) => set({ topic });
+  const setPriority = (priority: Form["priority"]) => set({ priority });
+  const setDue = (due: string) => set({ due });
+  const setDueTime = (dueTime: string) => set({ dueTime });
+  const setDescription = (description: string) => set({ description });
+  const sent = useSent<Form>(key, setDraft);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const topics = view?.topics.map((t) => t.name) ?? [];
 
+  const tooLong = isLong(title, MAX_TITLE) || isLong(topic, MAX_TOPIC) || isLong(description, MAX_WRITTEN);
   const submit = async () => {
     if (busy) return;
+    if (tooLong) return;
     if (!title.trim()) return setError("The task needs a title.");
     if (!priority) return setError("Pick a priority first.");
     if (dueTime && !due) return setError("A time needs a day: pick the due day too, or clear the time.");
     setBusy(true);
     setError(null);
+    sent.clear();
+    setOut(form);
+    const requestId = markSent(key, form);
     try {
-      const t = (await withTimeout(
-        rpc.call("taskCreate", {
+      const t = await tapCall<TaskSummary>(
+        rpc,
+        (requestId) => rpc.call("taskCreate", {
           title: title.trim(),
           topic: topic.trim() || null,
           parent: parent?.id ?? null,
@@ -60,15 +84,22 @@ export function NewTask({ view, parent, onCreated, onCancel }: { view?: TasksVie
           due: due ? (dueTime ? `${due} ${dueTime}` : due) : null,
           description: description.trim() || null,
           owner: "you",
+          requestId,
         }),
-        20_000,
-        "making the task",
-      )) as TaskSummary;
+        { ms: 20_000, what: "making the task", status: () => {}, requestId, settleMs: 20_000 },
+      );
+      dropSent(key);
       onCreated(t);
     } catch (e) {
-      // It may have been made even if the answer got lost: say so, so a second tap isn't a blind duplicate.
-      setError(`The task wasn't confirmed as made: ${errText(e)}. If it was a time-out, check the list before trying again.`);
+      // It may have been made even if the answer got lost: then it is shown apart, so a second tap isn't a blind duplicate.
+      if (e instanceof TapError && e.outcome === "maybe-sent") sent.unsure(form, `Not sure “${title.trim()}” was made (no connection to Desk): look in the list.`);
+      else {
+        dropSent(key);
+        writeDraft(key, form);
+        setError(`The task wasn't made: ${errText(e)}`);
+      }
     } finally {
+      setOut(null);
       setBusy(false);
     }
   };
@@ -84,11 +115,11 @@ export function NewTask({ view, parent, onCreated, onCancel }: { view?: TasksVie
       {parent ? <div className="text-sm text-muted-foreground">Inside “{parent.title}”</div> : null}
       <label className="block">
         <span className="mb-1 block text-sm font-medium">Title</span>
-        <input className={cn(inputCls, "h-11")} value={title} onChange={(e) => setTitle(e.target.value)} maxLength={200} autoFocus placeholder="What is it?" />
+        <input className={cn(inputCls, "h-11")} value={title} onChange={(e) => setTitle(e.target.value)} autoFocus placeholder="What is it?" />
       </label>
       <label className="block">
         <span className="mb-1 block text-sm font-medium">Topic</span>
-        <input className={cn(inputCls, "h-11")} value={topic} onChange={(e) => setTopic(e.target.value)} maxLength={80} list="desk-topics" placeholder="none" />
+        <input className={cn(inputCls, "h-11")} value={topic} onChange={(e) => setTopic(e.target.value)} list="desk-topics" placeholder="none" />
         <datalist id="desk-topics">
           {topics.map((t) => (
             <option key={t} value={t} />
@@ -118,14 +149,18 @@ export function NewTask({ view, parent, onCreated, onCancel }: { view?: TasksVie
       </div>
       <label className="block">
         <span className="mb-1 block text-sm font-medium">Description (optional)</span>
-        <textarea className={cn(inputCls, "min-h-24 py-2")} value={description} onChange={(e) => setDescription(e.target.value)} maxLength={20000} />
+        <textarea className={cn(inputCls, "min-h-24 py-2")} value={description} onChange={(e) => setDescription(e.target.value)} />
       </label>
+      <TooLong text={title} max={MAX_TITLE} what="The title" />
+      <TooLong text={topic} max={MAX_TOPIC} what="The topic" />
+      <TooLong text={description} max={MAX_WRITTEN} what="The description" />
+      <SentBox st={sent.st} text={(f) => [f.title, f.description].filter(Boolean).join("\n\n")} onPutBack={sent.putBack} onClear={sent.clear} />
       {error ? <ErrorLine>{error}</ErrorLine> : null}
       <div className="flex gap-2">
-        <button type="submit" disabled={busy || !priority} className="h-11 flex-1 rounded-full bg-blue-600 px-4 text-sm font-semibold text-white disabled:opacity-40">
+        <button type="submit" disabled={busy || !priority || tooLong} className="h-11 flex-1 rounded-full bg-blue-600 px-4 text-sm font-semibold text-white disabled:opacity-40">
           {busy ? "Making it…" : "Make the task"}
         </button>
-        <button type="button" onClick={onCancel} disabled={busy} className="h-11 rounded-full border border-border px-4 text-sm disabled:opacity-60">
+        <button type="button" onClick={() => (dropDraft(key), onCancel())} disabled={busy} className="h-11 rounded-full border border-border px-4 text-sm disabled:opacity-60">
           Cancel
         </button>
       </div>

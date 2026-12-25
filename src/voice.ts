@@ -114,6 +114,11 @@ export type VoiceMessage = {
 export type ChiefPart = { part: "all" | "call" | "dictated" | "idle"; n: number; typical: number | null; slowest: number | null; failed: number };
 /** What Desk reads from the chief's chat: the messages that set off a turn, which turn took them, when turns start and end. */
 export type ChiefEvent = { seq: number; type: string; createdAt: number; turnId: string | null; data: Record<string, unknown> };
+/** Said in a call? "[voice app: call]" or "[voice app: dictated]" in front decides; older messages carry "[hands-free]" for a call. */
+const inCall = (text: string) => {
+  const mark = /^\s*\[voice app:\s*([a-z]+)/.exec(text);
+  return mark ? mark[1] === "call" : text.includes("[hands-free]");
+};
 export const CHIEF_EVENTS = ["client/turn/requested", "turn/input/accepted", "turn/started", "turn/completed"] as const;
 export type SpeedCell = { n: number; typical: number };
 export type VoiceSpeed = { length: number; n: number; models: { model: string; mobile: SpeedCell | null; wifi: SpeedCell | null; other: SpeedCell | null }[] };
@@ -235,7 +240,7 @@ export class Voice {
               const text = input.map((p) => (typeof p?.text === "string" ? p.text : "")).join("\n");
               const request = /\[request:\s*([A-Za-z0-9-]{1,40})\]/.exec(text)?.[1];
               if (request && typeof e.data.requestId === "string" && e.createdAt > this.now() - VOICE.keepDays * DAY)
-                this.db.prepare(`INSERT INTO voice_turns (client, request, at, in_call, gap) VALUES (?,?,?,?,?) ON CONFLICT(client) DO NOTHING`).run(e.data.requestId, request, e.createdAt, text.includes("[hands-free]") ? 1 : 0, st.running ? 0 : st.doneAt === null ? null : Math.max(0, e.createdAt - st.doneAt));
+                this.db.prepare(`INSERT INTO voice_turns (client, request, at, in_call, gap) VALUES (?,?,?,?,?) ON CONFLICT(client) DO NOTHING`).run(e.data.requestId, request, e.createdAt, inCall(text) ? 1 : 0, st.running ? 0 : st.doneAt === null ? null : Math.max(0, e.createdAt - st.doneAt));
             } else if (e.type === "turn/input/accepted") {
               if (e.turnId) this.db.prepare(`UPDATE voice_turns SET turn = ? WHERE client = ?`).run(e.turnId, String(e.data.clientRequestId ?? ""));
             } else if (e.type === "turn/started") st.running = true;

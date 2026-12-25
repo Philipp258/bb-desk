@@ -4,6 +4,7 @@
 //
 //   inbox                      the Inbox (the card on screen is kept in the address: inbox/<cardId>, replaced, not pushed)
 //   inbox/<cardId>/page        a card's page (Open)
+//   chat/new                   a new chat (a child of the chief, if one is set)
 //   chat/<threadId>            a chat
 //   tasks                      the task list (?f=mine|agents|jobs: the filter, replaced, not pushed)
 //   tasks/<taskId>             a task's screen

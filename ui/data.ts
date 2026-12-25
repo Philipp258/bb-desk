@@ -205,7 +205,7 @@ export async function settleRequest(rpc: Rpc, requestId: string, status: (s: str
       throw new TapError("maybe-sent", `Couldn't find out whether it arrived (${errText(e)}). It may have gone out: look in its chat before tapping again.`);
     }
     if (st.state === "done") return st.result;
-    if (st.state === "failed") throw new TapError("failed", st.error);
+    if (st.state === "failed") throw new TapError(/^Not sure whether/.test(st.error) ? "maybe-sent" : "failed", st.error);
     if (st.state === "unknown") throw new TapError("not-sent", "The connection dropped before Desk got it: nothing was sent.");
     if (st.state === "cut-off") throw new TapError("maybe-sent", "Desk was interrupted while sending it (restarted?). It may or may not have gone out: look in its chat before tapping again.");
     status("Still being sent…");
@@ -232,23 +232,28 @@ export async function tapCall<T>(rpc: Rpc, call: (requestId: string) => Promise<
   }
 }
 
-// ------------------------------------------------------------------ questions kept until Desk confirms them
-// A question is kept in this browser (per card, with its request id) from the tap until Desk confirms it, so it
+// ------------------------------------------------------------------ questions and answers in the user's words, kept until Desk confirms them
+// A question or an answer typed in the field is kept in this browser (per card, with its request id) from the tap until Desk confirms it, so it
 // isn't lost when the page closes mid-way. On the next load the Inbox asks Desk what became of it.
-export type KeptAsk = { cardId: string; text: string; requestId: string; at: number };
+export type KeptAsk = { cardId: string; text: string; requestId: string; at: number; /** An answer in the user's words (else a question). */ answer?: boolean };
 const ASK_KEY = "desk:ask:";
+/** The same in memory, for when the browser keeps nothing. */
+const asksHere = new Map<string, KeptAsk>();
 
 /** Keeps a question being sent; returns its request id. */
-export function keepAsk(cardId: string, text: string): string {
+export function keepAsk(cardId: string, text: string, answer = false): string {
   const requestId = newRequestId();
+  const k: KeptAsk = { cardId, text, requestId, at: Date.now(), ...(answer ? { answer } : {}) };
+  asksHere.set(cardId, k);
   try {
-    window.localStorage.setItem(ASK_KEY + cardId, JSON.stringify({ cardId, text, requestId, at: Date.now() } satisfies KeptAsk));
+    window.localStorage.setItem(ASK_KEY + cardId, JSON.stringify(k));
   } catch {
     /* storage blocked: the question is sent anyway, only not kept across a closed page */
   }
   return requestId;
 }
 export function dropAsk(cardId: string) {
+  asksHere.delete(cardId);
   try {
     window.localStorage.removeItem(ASK_KEY + cardId);
   } catch {
@@ -271,5 +276,6 @@ export function keptAsks(): KeptAsk[] {
   } catch {
     /* storage blocked */
   }
+  for (const k of asksHere.values()) if (!out.some((o) => o.cardId === k.cardId)) out.push(k);
   return out;
 }

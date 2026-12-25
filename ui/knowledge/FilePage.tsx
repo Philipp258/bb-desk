@@ -6,6 +6,7 @@ import { startTransition, useCallback, useEffect, useMemo, useRef, useState } fr
 import { ErrorLine, TITLE, when } from "../bits.js";
 import { errText, useDeskRpc, withTimeout } from "../data.js";
 import { cn } from "../bits.js";
+import { openWeb } from "../filelink.js";
 import { PageView } from "./PageView.js";
 
 type FileView = { path: string; text: string; size: number; mtime: number; folder: string | null; /** What this text is, for one that isn't simply a file. */ note?: string; /** Shown as written (a program, a prompt). */ plain?: boolean; /** Not a file: put together by Desk. */ made?: boolean; /** The HTML page this note opens as. */ page?: string; pageError?: string };
@@ -90,7 +91,7 @@ export function FilePage({ path, title, onBack, onOpen }: { path: string; title:
     if (to.kind === "anchor") return;
     e.preventDefault();
     e.stopPropagation();
-    if (to.kind === "web") window.open(to.url, "_blank", "noopener");
+    if (to.kind === "web") openWeb(to.url);
     else if (to.kind === "file" && onOpen) onOpen({ path: to.path, title: to.title });
     else setLinkNote(`This link can't be opened in Desk: ${href}`);
   };

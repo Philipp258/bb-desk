@@ -95,7 +95,7 @@ export function Tasks() {
           ) : (
             <>
               {tasks.error ? (
-                <ErrorLine className="mx-3 mb-3">
+                <ErrorLine closeKey={tasks.error} className="mx-3 mb-3">
                   <div>{view ? `Couldn't refresh the tasks (showing what was read ${tasks.loadedAt ? when(tasks.loadedAt) : "before"}): ${tasks.error}` : `Couldn't read the tasks: ${tasks.error}`}</div>
                   <button type="button" onClick={() => void tasks.reload()} className="mt-1 min-h-9 rounded-full border border-destructive/40 px-3 text-xs font-medium">
                     Try again

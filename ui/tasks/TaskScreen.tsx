@@ -9,13 +9,16 @@ import { BackSign, DueSign, InboxSign, LaterSign, PrioFlag, WaitSign } from "../
 import { ToggleGroup, ToggleGroupItem } from "../bb/toggle-group.js";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { EventView, JobsView, TaskDetail, TaskSummary } from "../../src/views";
-import { actorLabel, ago, cn, dueInfo, ErrorLine, TITLE, when } from "../bits.js";
+import { actorLabel, ago, cn, dueInfo, ErrorLine, isLong, TITLE, TooLong, when } from "../bits.js";
+import { MAX_CLOSE_NOTE, MAX_WRITTEN } from "../../src/limits.js";
 import { errText, TapError, tapCall, useDeskRpc, useLive, useNav, withTimeout } from "../data.js";
 import { JobRow } from "./Jobs.js";
 import { TaskRowButton } from "./List.js";
 import { inputCls, PriorityPicker } from "./NewTask.js";
 import { humanIds, isRunning, staleness } from "./util.js";
 import { enterSends } from "../mouse.js";
+import { dropDraft, dropSent, joined, markSent, readDraft, useDraft, useSent, writeDraft } from "../drafts.js";
+import { SentBox } from "../SentBox.js";
 
 type Chats = Map<string, PluginSidebarThread>;
 
@@ -69,7 +72,7 @@ export function TaskScreen({ id, backLabel, onBack, onOpenTask, onNewInside, job
         </button>
       </div>
       {live.error ? (
-        <ErrorLine className="mx-3 mt-3">
+        <ErrorLine closeKey={live.error} className="mx-3 mt-3">
           <div>{t ? `Couldn't refresh this task (showing what was read ${live.loadedAt ? when(live.loadedAt) : "before"}): ${live.error}` : /^No task \S+\.?$/.test(live.error) ? "This task doesn't exist in Desk (the address may be old or from elsewhere)." : `Couldn't read this task: ${live.error}`}</div>
           <button type="button" onClick={() => void live.reload()} className="mt-1 min-h-9 rounded-full border border-destructive/40 px-3 text-xs font-medium">
             Try again
@@ -101,9 +104,9 @@ function Body({ t, chats, jobs, onOpenTask, onNewInside, reload }: { t: TaskDeta
   const resp = t.responsible ? chats.get(t.responsible) : undefined;
   const openCards = t.cards.filter((c) => c.state === "open" || c.state === "sending");
   const [prioOpen, setPrioOpen] = useState(false);
-  const [datesOpen, setDatesOpen] = useState(false);
+  const [datesOpen, setDatesOpen] = useState(() => !!(readDraft(`date:${t.id}:Due`) ?? readDraft(`date:${t.id}:Comes back`)));
   const [actOpen, setActOpen] = useState(false);
-  const [closing, setClosing] = useState(false);
+  const [closing, setClosing] = useState(() => t.state === "open" && !!readDraft(`close:${t.id}`));
   const due = t.due ? dueInfo(t.due) : null;
   const hand = useHandOver(t, reload);
   const update = (what: string, f: Parameters<typeof rpc.call<"taskUpdate">>[1]) => act.run(what, async () => { await rpc.call("taskUpdate", f); await reload(); return true; });
@@ -166,8 +169,8 @@ function Body({ t, chats, jobs, onOpenTask, onNewInside, reload }: { t: TaskDeta
         ) : null}
         {datesOpen ? (
           <div className="mt-1 divide-y divide-border/60 rounded-xl border bg-card">
-            <DateRow label="Due" value={t.due} withTime disabled={!!act.busy || !open} busy={act.busy === "changing the due date"} onSave={(v) => update("changing the due date", { id: t.id, due: v })} />
-            <DateRow label="Comes back" hint="a card on that day" value={t.backOn} disabled={!!act.busy || !open} busy={act.busy === "changing the comes-back date"} onSave={(v) => update("changing the comes-back date", { id: t.id, backOn: v })} />
+            <DateRow id={t.id} label="Due" value={t.due} withTime disabled={!!act.busy || !open} busy={act.busy === "changing the due date"} onSave={(v) => update("changing the due date", { id: t.id, due: v })} />
+            <DateRow id={t.id} label="Comes back" hint="a card on that day" value={t.backOn} disabled={!!act.busy || !open} busy={act.busy === "changing the comes-back date"} onSave={(v) => update("changing the comes-back date", { id: t.id, backOn: v })} />
           </div>
         ) : null}
         {act.error ? (
@@ -375,8 +378,22 @@ function HandLine({ hand, chats }: { hand: Hand; chats: Chats }) {
 function Notes({ t, plain, chats, open, reload, running, old }: { t: TaskDetail; plain: (s: string) => string; chats: Chats; open: boolean; reload: () => Promise<void>; running: boolean; old: boolean }) {
   const rpc = useDeskRpc();
   const act = useAction();
-  const [edit, setEdit] = useState<string | null>(null);
+  // Kept while the user edits (ui/drafts.ts), with the notes as they were when the user began: changed by its chat since, it says so.
+  const [draft, setDraft] = useDraft<{ text: string; base: string }>(`notes:${t.id}`);
+  /** The notes as they were when the user opened the field and hadn't typed yet. */
+  const [opened, setOpened] = useState<string | null>(null);
+  const edit = !open ? null : draft ? draft.text : opened;
+  const setEdit = (text: string | null) => {
+    const base = draft?.base ?? opened ?? t.notes;
+    setOpened(text === null ? null : base);
+    setDraft(text === null || text === base ? undefined : { text, base });
+  };
+  // Saved after all (the page closed before Desk's reply): nothing left to edit.
+  useEffect(() => {
+    if (draft && draft.text.trim() === t.notes.trim()) setDraft(undefined);
+  }, [t.notes]); // eslint-disable-line react-hooks/exhaustive-deps
   const save = () =>
+    !isLong(edit ?? "", MAX_WRITTEN) &&
     void act.run("saving the notes", async () => {
       await rpc.call("taskUpdate", { id: t.id, notes: edit ?? "" });
       await reload();
@@ -386,10 +403,12 @@ function Notes({ t, plain, chats, open, reload, running, old }: { t: TaskDetail;
     <div className="mx-3 mt-4">
       {edit !== null ? (
         <>
-          <textarea value={edit} onKeyDown={(e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); save(); } }} onChange={(e) => setEdit(e.target.value)} rows={Math.min(14, Math.max(5, edit.split("\n").length + 1))} maxLength={22000} className={cn(inputCls, "block py-2 font-mono text-[14px]")} disabled={!!act.busy} aria-label="The task's notes" />
+          <textarea value={edit} onKeyDown={(e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); save(); } }} onChange={(e) => setEdit(e.target.value)} rows={Math.min(14, Math.max(5, edit.split("\n").length + 1))} className={cn(inputCls, "block py-2 font-mono text-[14px]")} disabled={!!act.busy} aria-label="The task's notes" />
+          {draft && draft.base !== t.notes && !act.busy ? <div role="status" className="mt-1 text-xs text-amber-700 dark:text-amber-300">These notes were changed since you began editing. Save puts yours in their place, Cancel shows the new ones.</div> : null}
+          <TooLong text={edit} max={MAX_WRITTEN} className="mt-2" />
           <div className="mt-1 text-xs text-muted-foreground">Markdown. Lines starting with Now:, Next: and Waiting for: are where it stands, the next step and what it waits for.</div>
           <div className="mt-2 flex gap-2">
-            <button type="button" onClick={save} disabled={!!act.busy} className="h-10 rounded-full bg-blue-600 px-4 text-sm font-semibold text-white disabled:opacity-50">
+            <button type="button" onClick={save} disabled={!!act.busy || isLong(edit, MAX_WRITTEN)} className="h-10 rounded-full bg-blue-600 px-4 text-sm font-semibold text-white disabled:opacity-50">
               {act.busy ? "Saving…" : "Save"}
             </button>
             <button type="button" onClick={() => setEdit(null)} disabled={!!act.busy} className="h-10 rounded-full border px-4 text-sm">
@@ -443,15 +462,16 @@ function Description({ text }: { text: string }) {
   );
 }
 
-function DateRow({ label, hint, value, withTime, disabled, busy, onSave }: { label: string; hint?: string; value: string | null; withTime?: boolean; disabled: boolean; busy: boolean; onSave: (v: string | null) => Promise<unknown> }) {
-  const [editing, setEditing] = useState(false);
-  const [day, setDay] = useState("");
-  const [time, setTime] = useState("");
-  const start = () => {
-    setDay(value?.slice(0, 10) ?? "");
-    setTime(value && value.length > 10 ? value.slice(11, 16) : "");
-    setEditing(true);
+function DateRow({ id, label, hint, value, withTime, disabled, busy, onSave }: { id: string; label: string; hint?: string; value: string | null; withTime?: boolean; disabled: boolean; busy: boolean; onSave: (v: string | null) => Promise<unknown> }) {
+  const was = { day: value?.slice(0, 10) ?? "", time: value && value.length > 10 ? value.slice(11, 16) : "" };
+  const [draft, setDraft] = useDraft<{ day: string; time: string }>(`date:${id}:${label}`);
+  const [editing, setEditing] = useState(!!draft);
+  const { day, time } = draft ?? was;
+  const change = (f: { day?: string; time?: string }) => {
+    const n = { day, time, ...f };
+    setDraft(n.day === was.day && n.time === was.time ? undefined : n);
   };
+  const start = () => setEditing(true);
   const d = value ? dueInfo(value) : null;
   if (!editing)
     return (
@@ -467,15 +487,16 @@ function DateRow({ label, hint, value, withTime, disabled, busy, onSave }: { lab
       </div>
     );
   const save = async (v: string | null) => {
-    await onSave(v);
+    if (!(await onSave(v))) return; // it says why under the dates; what the user picked stays
+    setDraft(undefined);
     setEditing(false);
   };
   return (
     <div className="space-y-2 px-3 py-3">
       <div className="text-sm text-muted-foreground">{label}</div>
       <div className="flex gap-2">
-        <input type="date" value={day} onChange={(e) => setDay(e.target.value)} className={cn(inputCls, "h-11 flex-1")} aria-label={`${label} day`} />
-        {withTime ? <input type="time" value={time} onChange={(e) => setTime(e.target.value)} className={cn(inputCls, "h-11 w-28")} aria-label={`${label} time (optional)`} /> : null}
+        <input type="date" value={day} onChange={(e) => change({ day: e.target.value })} className={cn(inputCls, "h-11 flex-1")} aria-label={`${label} day`} />
+        {withTime ? <input type="time" value={time} onChange={(e) => change({ time: e.target.value })} className={cn(inputCls, "h-11 w-28")} aria-label={`${label} time (optional)`} /> : null}
       </div>
       <div className="flex flex-wrap gap-2">
         <button type="button" disabled={busy || !day} onClick={() => void save(withTime && time ? `${day} ${time}` : day)} className="h-10 rounded-full bg-blue-600 px-4 text-sm font-semibold text-white disabled:opacity-50">
@@ -486,7 +507,7 @@ function DateRow({ label, hint, value, withTime, disabled, busy, onSave }: { lab
             Remove date
           </button>
         ) : null}
-        <button type="button" disabled={busy} onClick={() => setEditing(false)} className="h-10 rounded-full px-3 text-sm text-muted-foreground disabled:opacity-50">
+        <button type="button" disabled={busy} onClick={() => { setDraft(undefined); setEditing(false); }} className="h-10 rounded-full px-3 text-sm text-muted-foreground disabled:opacity-50">
           Cancel
         </button>
       </div>
@@ -548,7 +569,13 @@ function ChatList({ t, chats }: { t: TaskDetail; chats: Chats }) {
 function Tell({ t, chats, resp, running, reload, open }: { t: TaskDetail; chats: Chats; resp?: PluginSidebarThread; running: boolean; reload: () => Promise<void>; open: boolean }) {
   const rpc = useDeskRpc();
   const nav = useNav();
-  const [text, setText] = useState("");
+  const key = `tell:${t.id}`;
+  const [draft, setDraft] = useDraft<string>(key);
+  /** What is being sent: it stays in the field until Desk confirms it, but is no longer an unsent draft. */
+  const [out, setOut] = useState<string | null>(null);
+  const text = out ?? draft ?? "";
+  const setText = (v: string) => out === null && setDraft(v || undefined);
+  const before = useSent<string>(key, (v) => setDraft(joined(v, readDraft<string>(key))));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [sent, setSent] = useState<{ to: string; delivery: string; text: string } | null>(null);
@@ -557,23 +584,28 @@ function Tell({ t, chats, resp, running, reload, open }: { t: TaskDetail; chats:
   const chatName = t.responsible ? (resp?.displayTitle ? `“${resp.displayTitle}”` : "its chat") : "the chief";
   const send = async () => {
     const s = text.trim();
-    if (!s || busy) return;
+    if (!s || busy || isLong(s, MAX_WRITTEN)) return;
     setBusy(true);
     setError(null);
+    before.clear();
+    setOut(text);
+    const requestId = markSent(key, text);
     try {
-      const r = await tapCall<{ to: string; delivery: string }>(rpc, (requestId) => rpc.call("taskTell", { id: t.id, text: s, requestId }), { ms: 30_000, what: "sending", status: setLine });
+      const r = await tapCall<{ to: string; delivery: string }>(rpc, (requestId) => rpc.call("taskTell", { id: t.id, text: s, requestId }), { ms: 30_000, what: "sending", status: setLine, requestId });
+      dropSent(key);
       setSent({ ...r, text: s });
-      setText("");
       void reload();
     } catch (e) {
+      if (e instanceof TapError && e.outcome === "maybe-sent") return before.unsure(text, `${e.message} “Activity” below shows it too if it arrived.`);
+      dropSent(key);
+      writeDraft(key, joined(text, readDraft<string>(key)));
       setError(
         e instanceof TapError
-          ? e.outcome === "maybe-sent"
-            ? `${e.message} Your text is still here; "What happened" below shows it if it arrived.`
-            : `${e.outcome === "failed" ? `Not sent: ${e.message}` : e.message} Your text is still here.`
+          ? `${e.outcome === "failed" ? `Not sent: ${e.message}` : e.message} Your text is still here.`
           : `Not sent: ${errText(e)}. Your text is still here.`,
       );
     } finally {
+      setOut(null);
       setBusy(false);
     }
   };
@@ -583,8 +615,8 @@ function Tell({ t, chats, resp, running, reload, open }: { t: TaskDetail; chats:
       <div className="flex items-end gap-2">
         {open ? (
           <div className="relative min-w-0 flex-1">
-            <textarea value={text} onKeyDown={(e) => enterSends(e, () => void send())} onChange={(e) => { setText(e.target.value); if (sent) setSent(null); }} placeholder="Message…" aria-label={`Write to ${chatName} about this task`} maxLength={20000} rows={text.split("\n").length > 1 || text.length > 40 ? 4 : 1} className={cn(inputCls, "block resize-none py-2.5 pr-11")} disabled={busy} />
-            <button type="button" aria-label="Send" onClick={() => void send()} disabled={busy || !text.trim()} className="absolute bottom-1 right-1 flex size-9 items-center justify-center rounded-full bg-blue-600 text-white disabled:bg-transparent disabled:text-muted-foreground">
+            <textarea value={text} onKeyDown={(e) => enterSends(e, () => void send())} onChange={(e) => { setText(e.target.value); if (sent) setSent(null); }} placeholder="Message…" aria-label={`Write to ${chatName} about this task`} rows={text.split("\n").length > 1 || text.length > 40 ? 4 : 1} className={cn(inputCls, "block resize-none py-2.5 pr-11")} disabled={busy} />
+            <button type="button" aria-label="Send" onClick={() => void send()} disabled={busy || !text.trim() || isLong(text, MAX_WRITTEN)} className="absolute bottom-1 right-1 flex size-9 items-center justify-center rounded-full bg-blue-600 text-white disabled:bg-transparent disabled:text-muted-foreground">
               <ArrowUp className="size-5" />
             </button>
           </div>
@@ -599,6 +631,8 @@ function Tell({ t, chats, resp, running, reload, open }: { t: TaskDetail; chats:
           {sent.delivery === "queued" ? `Queued for ${toName(sent.to)}: it is busy and gets it when its current turn ends.` : `Sent to ${toName(sent.to)}.`}
         </div>
       ) : null}
+      <TooLong text={text} max={MAX_WRITTEN} className="mt-2" />
+      <SentBox st={before.st} text={(v) => v} onPutBack={before.putBack} onClear={before.clear} />
       {line ? <div className="mt-2 text-xs text-muted-foreground">{line}</div> : null}
       {error ? <ErrorLine className="mt-2">{error}</ErrorLine> : null}
     </div>
@@ -676,7 +710,9 @@ function Log({ t, chats, jobs }: { t: TaskDetail; chats: Chats; jobs?: JobsView 
 function CloseReopen({ t, openCards, reload, onDone }: { t: TaskDetail; openCards: number; reload: () => Promise<void>; onDone: () => void }) {
   const rpc = useDeskRpc();
   const act = useAction();
-  const [note, setNote] = useState("");
+  const [kept, setKept] = useDraft<string>(`close:${t.id}`);
+  const note = kept ?? "";
+  const setNote = (v: string) => setKept(v || undefined);
   const openKids = t.children.filter((c) => c.state === "open").length;
   if (t.state === "done")
     return (
@@ -695,14 +731,16 @@ function CloseReopen({ t, openCards, reload, onDone }: { t: TaskDetail; openCard
             {openCards ? ` Its ${openCards} open card${openCards === 1 ? "" : "s"} close${openCards === 1 ? "s" : ""} with it.` : ""}
             {openKids ? ` The ${openKids} task${openKids === 1 ? "" : "s"} inside stay${openKids === 1 ? "s" : ""} open.` : ""}
           </div>
-          <input value={note} onChange={(e) => setNote(e.target.value)} maxLength={1000} placeholder="A note (optional), e.g. how it ended" className={cn(inputCls, "mt-2 h-11")} />
+          <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="A note (optional), e.g. how it ended" className={cn(inputCls, "mt-2 h-11")} />
+          <TooLong text={note} max={MAX_CLOSE_NOTE} className="mt-2" />
           <div className="mt-2 flex gap-2">
             <button
               type="button"
-              disabled={!!act.busy}
+              disabled={!!act.busy || isLong(note, MAX_CLOSE_NOTE)}
               onClick={() =>
                 void act.run("closing", async () => {
                   await rpc.call("taskClose", { id: t.id, ...(note.trim() ? { note: note.trim() } : {}) });
+                  dropDraft(`close:${t.id}`);
                   await reload();
                   onDone();
                 })
@@ -711,7 +749,7 @@ function CloseReopen({ t, openCards, reload, onDone }: { t: TaskDetail; openCard
             >
               {act.busy ? "Closing…" : "Close it"}
             </button>
-            <button type="button" disabled={!!act.busy} onClick={onDone} className="h-10 rounded-full border border-border px-4 text-sm disabled:opacity-60">
+            <button type="button" disabled={!!act.busy} onClick={() => (setKept(undefined), onDone())} className="h-10 rounded-full border border-border px-4 text-sm disabled:opacity-60">
               Cancel
             </button>
           </div>

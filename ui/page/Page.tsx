@@ -7,9 +7,11 @@
 //   bb.save(value) keeps a JSON value for this page on the thread (e.g. what the user filled in), bb.saved reads it back
 //                  after a reload; bb.sent lists the texts already sent from this page; bb.ready() resolves once both
 //                  are loaded.
+// Besides, what the user types in the page's own fields is kept on this device until it is sent (./fields.ts).
 // Nothing waits meanwhile: the thread is idle and the page never expires. Everything is kept in this plugin's metadata
 // on the thread, under "page:<base>:sent" and ":saved" (base = "<message id>#<fence index>", or "context:<thread>").
 // Refusals, the page's own script errors and failed or hanging requests show under the page.
+import { MAX_WRITTEN } from "../../src/limits.js";
 import { experimental_WideBlock as WideBlock, useSdk, type ExperimentalCodeFenceRendererProps } from "@get-bb/plugin-sdk/app";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { openFrameLink } from "../filelink.js";
@@ -18,9 +20,11 @@ import { IMAGE_SCRIPT, serveImages } from "./images.js";
 import { appFontCss, useFrameTheme } from "./theme.js";
 import { readMerged } from "../legacy.js";
 import { TapError } from "../data.js";
+import { dropDraft, readDraft, writeDraft } from "../drafts.js";
+import { afterSend, type PageFields } from "./fields.js";
 
 export const PAGE_LANGUAGE = "reply-page";
-const MAX_TEXT = 20_000;
+const MAX_TEXT = MAX_WRITTEN;
 export const MAX_SAVED_BYTES = 16 * 1024;
 /** The sent list keeps the newest marks, each cut to this length (the full text is in the chat). */
 const MAX_MARKS = 20;
@@ -56,13 +60,18 @@ function post(m,p,id){var o={jsonrpc:"2.0",method:m,params:p};if(id)o.id=id;wind
 function call(m,p){return new Promise(function(res,rej){var id="bbp-"+(++n);pend[id]={res:res,rej:rej};post(m,p,id);});}
 var g=0;["pointerdown","keydown"].forEach(function(t){window.addEventListener(t,function(e){if(e.isTrusted)g++;},true);});
 document.addEventListener("submit",function(e){e.preventDefault();},true);
+function own(){return Array.prototype.filter.call(document.querySelectorAll("textarea,select,input"),function(x){return x.tagName!=="INPUT"||!/^(password|hidden|file|submit|button|reset|image|range|color)$/.test(x.type);});}
+function tick(x){return x.type==="checkbox"||x.type==="radio";}
+function key(x){return (x.name||(x.id?"#"+x.id:"~"+own().indexOf(x)))+(x.type==="checkbox"?"="+x.value:"");}
+["input","change"].forEach(function(t){document.addEventListener(t,function(e){var x=e.target;if(!e.isTrusted||own().indexOf(x)<0||(x.type==="radio"&&!x.checked))return;post("bb/field",{key:key(x),value:x.type==="checkbox"?x.checked:x.value,text:!tick(x)&&x.tagName!=="SELECT"});},true);});
+var back={};function fill(){own().forEach(function(x){var k=key(x),v=back[k];if(!Object.prototype.hasOwnProperty.call(back,k))return;if(x.type==="radio"&&x.value!==v)return;delete back[k];if(x.type==="checkbox"){if(x.checked===v)return;x.checked=v;}else if(x.type==="radio"){if(x.checked)return;x.checked=true;}else{if(x.value===v||(x.tagName!=="SELECT"&&x.value!==x.defaultValue))return;x.value=v;}x.dispatchEvent(new Event("input",{bubbles:true}));x.dispatchEvent(new Event("change",{bubbles:true}));});}
 try{HTMLFormElement.prototype.submit=function(){if(this.requestSubmit)this.requestSubmit();};}catch(x){}
 try{var rs=history.replaceState.bind(history);history.pushState=function(a,b,c){try{rs(a,b,c);}catch(x){}};}catch(x){}
 window.addEventListener("error",function(e){post("bb/page-error",{message:String(e.message||"script error")});});
 window.addEventListener("unhandledrejection",function(e){var r=e.reason;post("bb/page-error",{message:String(r&&r.message||r)});});
 window.addEventListener("message",function(e){if(e.source!==window.parent)return;var d=e.data;if(!d||d.jsonrpc!=="2.0")return;
 if(d.method==="bb/measure"){var r=document.documentElement;post("ui/notifications/size-changed",{height:Math.ceil(r.scrollHeight>r.clientHeight?r.scrollHeight:r.getBoundingClientRect().height)});return;}
-if(d.method==="bb/page-state"){var p=d.params||{};sent=p.sent||[];if(!ready){saved=p.saved===undefined?null:p.saved;ready=true;var w=waiters;waiters=[];w.forEach(function(f){f();});}return;}
+if(d.method==="bb/page-state"){var p=d.params||{};sent=p.sent||[];if(!ready){saved=p.saved===undefined?null:p.saved;ready=true;var w=waiters;waiters=[];w.forEach(function(f){f();});back=p.fields||{};setTimeout(fill,60);setTimeout(fill,600);}return;}
 if(typeof d.id==="string"&&pend[d.id]){var q=pend[d.id];delete pend[d.id];if(d.error)q.rej(new Error(d.error.message));else q.res(d.result);}});
 window.bb={send:function(t){var s=String(t).trim();return call("bb/send",{text:s,gesture:g}).then(function(r){sent.push(s);return r;});},
 save:function(v){var c=v===undefined?null:JSON.parse(JSON.stringify(v));saved=c;return call("bb/save",{value:c});},
@@ -100,6 +109,9 @@ export function PageFrame({ code, base, threadId, Original, title = "Answer page
   const frameRef = useRef<HTMLIFrameElement>(null);
   const sentKey = `${base}:sent`;
   const savedKey = `${base}:saved`;
+  /** What the user typed in the page's fields, on this device; and what went into a send Desk hasn't confirmed. */
+  const fieldsKey = `fields:${base}`;
+  const outKey = `pagesent:${base}`;
   const [srcDoc, setSrcDoc] = useState<string | null>(null);
   const [height, setHeight] = useState(() => heights.get(base) ?? FRAME_HEIGHT_BEFORE_FIRST_REPORT);
   /** Counts the frame's loads: state and theme go to the page again after every load. */
@@ -131,6 +143,9 @@ export function PageFrame({ code, base, threadId, Original, title = "Answer page
         if (!live.current.savedByPage) live.current.saved = (r[savedKey] ?? null) as JsonValue;
         setWarns((w) => w.filter((x) => !x.startsWith("Still loading")));
         setStored({ sent: live.current.sent, saved: live.current.saved });
+        const out = readDraft<{ text: string }>(outKey);
+        if (out && live.current.sent.some((m) => m.text.slice(0, MARK_TEXT) === out.text.slice(0, MARK_TEXT))) dropDraft(outKey);
+        else if (out) setError(`This was being sent when the page closed, and may have arrived: “${out.text}” Look in the chat before sending it again.`);
       })
       .catch((e) => {
         if (gone) return;
@@ -175,7 +190,7 @@ export function PageFrame({ code, base, threadId, Original, title = "Answer page
     };
   }, [loads]);
   useEffect(() => {
-    if (loads && stored) post({ jsonrpc: "2.0", method: "bb/page-state", params: { sent: stored.sent.map((m) => m.text), saved: live.current.saved } });
+    if (loads && stored) post({ jsonrpc: "2.0", method: "bb/page-state", params: { sent: stored.sent.map((m) => m.text), saved: live.current.saved, fields: Object.fromEntries(Object.entries(readDraft<PageFields>(fieldsKey) ?? {}).map(([k, f]) => [k, f.v])) } });
   }, [loads, stored]);
 
   useLayoutEffect(() => {
@@ -196,8 +211,15 @@ export function PageFrame({ code, base, threadId, Original, title = "Answer page
       live.current.sendBusy = true;
       setSending(text);
       setError(null);
+      // From here on what is in this text is being sent, no longer unsent.
+      const before = readDraft<PageFields>(fieldsKey);
+      const left = before && afterSend(before, text);
+      if (left && Object.keys(left).length) writeDraft(fieldsKey, left);
+      else dropDraft(fieldsKey);
+      writeDraft(outKey, { text });
       try {
         const r = (await withTimeout(store ? store.send(text) : sdk.threads.send({ threadId, input: [{ type: "text", text, mentions: [] }], mode: "queue-if-active" }), SEND_TIMEOUT_MS, "send")) as { delivery?: string };
+        dropDraft(outKey);
         const queued = r?.delivery === "queued";
         const mark: Mark = { text: text.length > MARK_TEXT ? text.slice(0, MARK_TEXT) + "…" : text, at: new Date().toISOString(), ...(queued ? { queued: true } : {}) };
         live.current.sent = mergeMarks(live.current.sent, [mark]);
@@ -216,6 +238,10 @@ export function PageFrame({ code, base, threadId, Original, title = "Answer page
       } catch (e) {
         // What is known, without contradiction: nothing was sent / it failed / it may have gone out.
         const m = e instanceof TapError && e.outcome !== "maybe-sent" ? (e.outcome === "failed" ? `Not sent: ${e.message}` : e.message) : `Couldn't confirm the send: ${msg(e)}. Look in the chat before sending again.`;
+        if (e instanceof TapError && e.outcome !== "maybe-sent") {
+          dropDraft(outKey);
+          if (before) writeDraft(fieldsKey, { ...before, ...readDraft<PageFields>(fieldsKey) });
+        }
         setError(m);
         reply(id, null, m);
       } finally {
@@ -276,6 +302,11 @@ export function PageFrame({ code, base, threadId, Original, title = "Answer page
       }
       if (!d || d.jsonrpc !== "2.0") return;
       if (d.method === "bb/page-error") return setWarn(`The page had an error: ${String(d.params?.message ?? "unknown").slice(0, 300)}`);
+      if (d.method === "bb/field") {
+        const p = d.params as { key?: unknown; value?: unknown; text?: unknown };
+        if (typeof p?.key === "string" && (typeof p.value === "string" || typeof p.value === "boolean")) writeDraft(fieldsKey, { ...readDraft<PageFields>(fieldsKey), [p.key]: { v: p.value, ...(p.text === true ? { text: true } : {}) } });
+        return;
+      }
       if (typeof d.id !== "string") return;
       if (d.method === "bb/send") {
         if (!tappedHere()) return refuse(d.id, "sending only works right after a tap or key press in the page.");

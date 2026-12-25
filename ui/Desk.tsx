@@ -9,9 +9,10 @@ import { onFrameHistoryKey } from "./page/frame.js";
 import { AlertTriangle, BookOpen, Inbox as InboxIcon, ListChecks, Maximize2, MessageCircle, PanelLeft, Sprout } from "lucide-react";
 import { enterFullScreen, exitFullScreen, takeRedraw, useCanFullScreen, useFullScreen } from "./full.js";
 import { Component, Suspense, useCallback, useEffect, useMemo, useState, useRef, type ErrorInfo, type ReactNode } from "react";
-import { cn, when } from "./bits.js";
+import { AlertBox, cn, when } from "./bits.js";
 import { readAhead } from "./knowledge/tree.js";
 import { NavContext, useNav, useDeskRpc, useLive, errText, type DeskNav, isNetworkError } from "./data.js";
+import { useKeepFailed } from "./drafts.js";
 import { LEAVE_WINDOW_MS, entryAhead, entryBack, guardBehind, guardOf, historyIndex, isGuard, loc, locKey, locPath, locSearch, noteArrival, noteAt, noteEntry, nothingBehind, parseLoc, realOf, stepsBackTo, withoutOverlay, type Loc, type Tab } from "./route.js";
 import { FileScreen } from "./FileScreen.js";
 import { UsageTitle } from "./usage/words.js";
@@ -404,7 +405,8 @@ export function DeskApp({ subPath, experimental_search }: PluginNavPanelProps) {
   const full = useFullScreen();
   const canFull = useCanFullScreen();
   // Problems take no space while there are none: a red mark in the footer only when something is wrong; it opens the list.
-  const problemsN = (overview.data?.problems.length ?? 0) + (navError ? 1 : 0);
+  const keepFailed = useKeepFailed();
+  const problemsN = (overview.data?.problems.length ?? 0) + (navError ? 1 : 0) + (keepFailed ? 1 : 0);
   const problemsConn = overview.error ? (isNetworkError(overview.error) || !navigator.onLine ? "No connection to Desk" : "Desk's server can't be reached") : conn === "reconnecting" ? "No live connection to bb" : null;
   const problemsBad = problemsN > 0 || !!problemsConn;
   const problemsOpen = here.overlay === "problems";
@@ -581,7 +583,8 @@ function ProblemSheet({ overview, error, offline, navError, onDismissNav }: { ov
   const [dismissing, setDismissing] = useState<number | null>(null);
   const [dismissError, setDismissError] = useState<string | null>(null);
   const problems = [...(overview?.problems ?? [])].sort((a, b) => b.lastAt - a.lastAt);
-  const n = problems.length + (navError ? 1 : 0);
+  const keepFailed = useKeepFailed();
+  const n = problems.length + (navError ? 1 : 0) + (keepFailed ? 1 : 0);
   const bad = !!error || offline || n > 0;
   const showSheet = open && bad;
   // A network failure (or an offline device) is said as such; only a real refusal from the server is "can't be reached".
@@ -619,6 +622,12 @@ function ProblemSheet({ overview, error, offline, navError, onDismissNav }: { ov
                   </div>
                 </li>
               ) : null}
+              {keepFailed ? (
+                <li className="px-3 py-2.5 text-sm">
+                  <div className="font-medium text-destructive">What you type isn't kept on this device: it is gone after a reload</div>
+                  <div className="text-xs text-muted-foreground">Sending works as always. The browser says: {keepFailed}</div>
+                </li>
+              ) : null}
               {problems.map((p) => (
                 <li key={p.id} className="px-3 py-2.5 text-sm">
                   <div className="flex items-start gap-2">
@@ -646,7 +655,7 @@ function ProblemSheet({ overview, error, offline, navError, onDismissNav }: { ov
                 </li>
               ))}
             </ul>
-            {dismissError ? <div role="alert" className="shrink-0 border-t px-3 py-2 text-xs text-destructive">{dismissError}</div> : null}
+            {dismissError ? <AlertBox className="shrink-0 border-t px-3 py-2 text-xs text-destructive">{dismissError}</AlertBox> : null}
           </div>
         </>
     </div>

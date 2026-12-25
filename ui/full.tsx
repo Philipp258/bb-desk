@@ -6,6 +6,7 @@
 // back into Desk by itself (ui/catch.tsx is off too).
 import { type ComponentType, useEffect, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
+import { useOver } from "./over.js";
 import { MacTitleBar, NoDragBelow, NO_DRAG } from "./mac.js";
 
 /** Set while the user has chosen bb's normal view with the bb menu item. */
@@ -144,6 +145,7 @@ export function DeskLayer() {
     };
   }, [el]);
   const shown = full && open;
+  const room = useOver(shown);
   return (
     <div
       ref={setEl}
@@ -152,9 +154,11 @@ export function DeskLayer() {
         ...NO_DRAG,
         position: "fixed",
         inset: 0,
+        right: room.right,
         // Over bb's header and its floating sidebar button (z-index 46), under bb's own menus and popovers (50), which the
         // chat inside opens (the model picker was hidden behind the layer at a higher value).
-        zIndex: 48,
+        // bb's side panel (45) opened over the phone's screen: Desk goes under it, with everything in it as it was.
+        zIndex: room.over ? 44 : 48,
         display: shown ? "flex" : "none",
         flexDirection: "column",
         height: "100dvh",

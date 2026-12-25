@@ -5,7 +5,10 @@ import { enterSends } from "../mouse.js";
 import { Check, MessageCircle, Undo2, X } from "lucide-react";
 import { useRef, useState } from "react";
 import type { ImproveView } from "../../src/improve";
-import { cn, ErrorLine, when } from "../bits.js";
+import { cn, ErrorLine, isLong, TooLong, when } from "../bits.js";
+import { MAX_WRITTEN } from "../../src/limits.js";
+import { dropSent, joined, markSent, readDraft, useDraft, useSent } from "../drafts.js";
+import { SentBox } from "../SentBox.js";
 import { errText, pokeLive, TapError, tapCall, useDeskRpc } from "../data.js";
 
 export type Case = ImproveView["cases"][number];
@@ -33,8 +36,18 @@ function Part({ k, v }: { k: string; v: string | null }) {
 
 export function CaseBody({ c, all, findings, onOpen, onFinding }: { c: Case; all: Case[]; findings: ImproveView["findings"]; onOpen: (id: string) => void; onFinding: (id: string) => void }) {
   const rpc = useDeskRpc();
-  const [asking, setAsking] = useState<"not right" | "talk" | null>(null);
-  const [words, setWords] = useState("");
+  type Words = { asking: "not right" | "talk"; words: string };
+  const key = `case:${c.id}`;
+  // The field the user opened and the user's words in it are kept (ui/drafts.ts) until they are sent or the user taps Cancel.
+  const [draft, setDraft] = useDraft<Words>(key);
+  /** What is being sent: it stays in the field until Desk confirms it, but is no longer an unsent draft. */
+  const [out, setOut] = useState<Words | null>(null);
+  const [opened, setOpened] = useState<Words["asking"] | null>(null);
+  const asking = (out ?? draft)?.asking ?? opened;
+  const words = (out ?? draft)?.words ?? "";
+  const setAsking = (a: Words["asking"] | null) => (setOpened(a), setDraft(undefined));
+  const setWords = (words: string) => asking && (setOpened(asking), setDraft(words ? { asking, words } : undefined));
+  const before = useSent<Words>(key, (v) => setDraft({ asking: v.asking, words: joined(v.words, readDraft<Words>(key)?.words) }));
   const [busy, setBusy] = useState<string | null>(null);
   const [line, setLine] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -46,16 +59,26 @@ export function CaseBody({ c, all, findings, onOpen, onFinding }: { c: Case; all
     inFlight.current = true;
     setBusy(verdict ?? "undo");
     setError(null);
+    before.clear();
+    const mine = asking && said ? { asking, words: said } : null;
+    setOut(mine);
+    const requestId = mine ? markSent(key, mine) : undefined;
     try {
-      await tapCall(rpc, (requestId) => rpc.call("caseJudge", { id: c.id, verdict, seen: c.verdict, ...(said.trim() ? { words: said.trim() } : {}), requestId }), { ms: 40_000, what: "saving your answer", status: setLine });
+      await tapCall(rpc, (requestId) => rpc.call("caseJudge", { id: c.id, verdict, seen: c.verdict, ...(said.trim() ? { words: said.trim() } : {}), requestId }), { ms: 40_000, what: "saving your answer", status: setLine, requestId });
+      dropSent(key);
       setAsking(null);
-      setWords("");
       await pokeLive();
     } catch (e) {
-      setError(`${e instanceof TapError && e.outcome === "maybe-sent" ? "Not sure it was saved" : "Not saved"}: ${errText(e)}${said.trim() ? " Your text is still here." : ""}`);
+      if (mine && e instanceof TapError && e.outcome === "maybe-sent") before.unsure(mine, `Not sure it was saved: ${errText(e)}`);
+      else {
+        dropSent(key);
+        if (mine) setDraft(mine);
+        setError(`${e instanceof TapError && e.outcome === "maybe-sent" ? "Not sure it was saved" : "Not saved"}: ${errText(e)}${said.trim() ? " Your text is still here." : ""}`);
+      }
       void pokeLive();
     } finally {
       inFlight.current = false;
+      setOut(null);
       setBusy(null);
     }
   };
@@ -85,10 +108,11 @@ export function CaseBody({ c, all, findings, onOpen, onFinding }: { c: Case; all
         <Link onClick={() => onOpen(c.replacedBy!)}>The new version</Link>
       ) : asking ? (
         <div className="space-y-2">
-          <textarea autoFocus onKeyDown={(e) => enterSends(e, () => void judge(asking, words))} value={words} onChange={(e) => setWords(e.target.value)} disabled={!!busy} rows={3} maxLength={8000} placeholder={asking === "talk" ? "What about it? (optional)" : "What is off? (optional)"} aria-label={asking === "talk" ? "What about it" : "What is off"} className="block w-full resize-none rounded-xl border bg-background px-3 py-2 text-[15px] outline-none focus:border-foreground/40" />
+          <textarea autoFocus onKeyDown={(e) => enterSends(e, () => !isLong(words, MAX_WRITTEN) && void judge(asking, words))} value={words} onChange={(e) => setWords(e.target.value)} disabled={!!busy} rows={3} placeholder={asking === "talk" ? "What about it? (optional)" : "What is off? (optional)"} aria-label={asking === "talk" ? "What about it" : "What is off"} className="block w-full resize-none rounded-xl border bg-background px-3 py-2 text-[15px] outline-none focus:border-foreground/40" />
+          <TooLong text={words} max={MAX_WRITTEN} />
           <div className="flex gap-2">
             <button type="button" className={cn(btn, "flex-1")} disabled={!!busy} onClick={() => { setAsking(null); setError(null); }}>Cancel</button>
-            <button type="button" className={cn(btn, "flex-1 border-blue-600 bg-blue-600 text-white hover:bg-blue-700")} disabled={!!busy} onClick={() => void judge(asking, words)}>{busy ? "Sending…" : asking === "talk" ? "Send" : "Not right"}</button>
+            <button type="button" className={cn(btn, "flex-1 border-blue-600 bg-blue-600 text-white hover:bg-blue-700")} disabled={!!busy || isLong(words, MAX_WRITTEN)} onClick={() => void judge(asking, words)}>{busy ? "Sending…" : asking === "talk" ? "Send" : "Not right"}</button>
           </div>
         </div>
       ) : (
@@ -112,6 +136,7 @@ export function CaseBody({ c, all, findings, onOpen, onFinding }: { c: Case; all
         </>
       )}
       {line ? <div className="text-xs text-muted-foreground">{line}</div> : null}
+      <SentBox st={before.st} text={(v) => v.words} onPutBack={before.putBack} onClear={before.clear} />
       {error ? <ErrorLine>{error}</ErrorLine> : null}
     </div>
   );

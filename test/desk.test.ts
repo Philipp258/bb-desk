@@ -1,7 +1,8 @@
 // The invariants in CHECKS.md that code can check without bb: routing, hand-over, answering once, dates, jobs, import.
+import { readdirSync, readFileSync } from "node:fs";
 import Database from "better-sqlite3";
-import { beforeEach, describe, expect, it } from "vitest";
-import { type Automation, type AutomationRun, type Bb, Desk, type ThreadInfo, Unsure } from "../src/desk";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { type Automation, type AutomationRun, type Bb, Desk, linkForNewChat, type ThreadInfo, Unsure } from "../src/desk";
 import { requestState } from "../src/once";
 import { importPlan, runImport } from "../src/import";
 import { MAX_FACE_BYTES, Store } from "../src/store";
@@ -299,6 +300,96 @@ describe("task start", () => {
   });
 });
 
+describe("a chat the user starts", () => {
+  it("is a child of the chief, with the user's words as the first message, and no task", async () => {
+    const s = setup();
+    s.fake.threads.set(CHIEF, { projectId: "proj_personal", environmentId: "env_home" });
+    let got: Parameters<Bb["spawn"]>[0] | undefined;
+    s.fake.spawn = async (a) => {
+      got = a;
+      return "thr_new";
+    };
+    const r = await s.desk.startChat({ title: "Garden", prompt: "  Water the beds.  " });
+    expect(r).toEqual({ thread: "thr_new", title: "Garden" });
+    expect(got).toMatchObject({ projectId: "proj_personal", environmentId: "env_home", parentThreadId: CHIEF, title: "Garden", prompt: "Water the beds.", model: "m", reasoningLevel: "medium", permissionMode: "full", serviceTier: "default", providerId: "claude-code", skipInherit: true });
+    expect(got!.taskId).toBeUndefined();
+  });
+
+  it("uses the first line as the name when the user gives none, and cuts a long one", async () => {
+    const s = setup();
+    let title = "";
+    s.fake.spawn = async (a) => {
+      title = a.title;
+      return "thr_new";
+    };
+    await s.desk.startChat({ prompt: "Line one\nmore" });
+    expect(title).toBe("Line one");
+    await s.desk.startChat({ title: "x".repeat(250), prompt: "hi" });
+    expect(title).toHaveLength(200);
+  });
+
+  it("starts nothing when the chief's chat is gone or archived, or the message is empty", async () => {
+    const s = setup();
+    let n = 0;
+    s.fake.spawn = async () => {
+      n++;
+      return "thr_new";
+    };
+    await expect(s.desk.startChat({ prompt: "   " })).rejects.toThrow(/first message/);
+    s.fake.threads.delete(CHIEF);
+    await expect(s.desk.startChat({ prompt: "hi" })).rejects.toThrow(/chief/);
+    s.fake.threads.set(CHIEF, { archivedAt: 1 });
+    await expect(s.desk.startChat({ prompt: "hi" })).rejects.toThrow(/chief/);
+    expect(n).toBe(0);
+  });
+
+  it("stands on its own in bb's personal project while no chief is set", async () => {
+    const s = setup();
+    const desk = new Desk(s.store, s.fake as unknown as Bb, () => ({ chief: "", childModel: "", childReasoning: "", childPermission: "", childTier: "", childProvider: "" }));
+    let got: Parameters<Bb["spawn"]>[0] | undefined;
+    s.fake.spawn = async (a) => {
+      got = a;
+      return "thr_new";
+    };
+    await desk.startChat({ prompt: "hi" });
+    expect(got).toMatchObject({ projectId: "proj_personal", environmentId: null, parentThreadId: null, prompt: "hi", skipInherit: true });
+    expect(s.store.chatTask("thr_new")).toBeUndefined();
+  });
+
+  it("takes no task from the chief, nor do chats started from it, whatever comes first", async () => {
+    const s = setup();
+    const t = s.store.createTask({ title: "the chief's", priority: "now" }, "a");
+    s.store.linkChat(CHIEF, t.id, "link", "a");
+    s.fake.threads.set("thr_new", { parentThreadId: CHIEF });
+    s.fake.threads.set("thr_kid", { parentThreadId: "thr_new" });
+    s.fake.spawn = async () => {
+      await s.desk.inherit("thr_new", CHIEF); // bb's event came first, and its note on the chat couldn't be read
+      return "thr_new";
+    };
+    await s.desk.startChat({ prompt: "hi" });
+    expect(s.store.chatTask("thr_new")).toBeUndefined();
+    await s.desk.inherit("thr_new", CHIEF);
+    await s.desk.inherit("thr_kid", "thr_new");
+    expect(s.store.chatTask("thr_new")).toBeUndefined();
+    expect(s.store.chatTask("thr_kid")).toBeUndefined();
+  });
+
+  it("says not sure when bb gave no clear answer, and the reason when it refused", async () => {
+    const s = setup();
+    s.fake.spawn = async () => Promise.reject(new Error("socket hang up"));
+    await expect(s.desk.startChat({ prompt: "hi" })).rejects.toThrow(/^Not sure whether the chat was started \(socket hang up\)/);
+    s.fake.spawn = async () => Promise.reject(new Error("No such model"));
+    await expect(s.desk.startChat({ prompt: "hi" })).rejects.toThrow(/^No such model$/);
+  });
+
+  it("a chat the user started is not given the parent's task; a task's chat still is", () => {
+    expect(linkForNewChat({ skipInherit: true, task: "task_x" })).toBe("skip");
+    expect(linkForNewChat({ task: "task_x" })).toEqual({ task: "task_x" });
+    expect(linkForNewChat({})).toBe("inherit");
+    expect(linkForNewChat(null)).toBe("inherit");
+  });
+});
+
 describe("duplicates", () => {
   it("finds an open task by title and topic, any case", () => {
     const s = setup();
@@ -572,5 +663,55 @@ describe("what the page behind a card holds", () => {
     expect(label({ page: "<p>text</p>" })).toBeNull();
     expect(label({})).toBeNull();
     expect(() => label({ pageLabel: "x" })).toThrow(/no page/);
+  });
+});
+
+describe("the user's long texts", () => {
+  const LONG = "x".repeat(150_000);
+  const OVER = "x".repeat(200_001);
+  it("fit whole everywhere the user writes, or are refused with the reason", async () => {
+    const s = setup();
+    s.fake.threads.set("thr_a", {});
+    const t = s.store.createTask({ title: "T", priority: "soon", responsible: "thr_a", description: LONG } as never, "user");
+    expect(s.store.mustTask(t.id).description).toBe(LONG);
+    s.store.updateTask(t.id, { notes: `${LONG}y\n\nNow: fine` } as never, "user");
+    expect(s.store.mustTask(t.id).description).toBe(`${LONG}y`);
+    await s.desk.tellTask(t.id, LONG);
+    expect(s.fake.sent.at(-1)!.text).toContain(LONG);
+    for (const kind of ["text", "page"] as const) {
+      const c = s.store.createCard({ task: t.id, title: `Q ${kind}` }, "thr_a");
+      await expect(s.desk.answer(c.id, { kind, text: OVER })).rejects.toThrow(/too long.*200000/);
+      expect(s.store.mustCard(c.id).state).toBe("open");
+      await s.desk.answer(c.id, { kind, text: LONG });
+      expect(s.fake.sent.at(-1)!.text).toContain(LONG);
+    }
+    const d = s.store.createCard({ task: t.id, title: "D" }, "thr_a");
+    await s.desk.answer(d.id, { kind: "dismiss", reason: LONG });
+    expect(s.fake.sent.at(-1)!.text).toContain(LONG);
+    const n = s.fake.sent.length;
+    await expect(s.desk.tellTask(t.id, OVER)).rejects.toThrow(/too long/);
+    await expect(s.desk.startChat({ prompt: OVER })).rejects.toThrow(/too long/);
+    expect(() => s.store.updateTask(t.id, { description: OVER } as never, "user")).toThrow(/too long/);
+    expect(() => s.store.closeTask(t.id, "x".repeat(1001), "user")).toThrow(/too long/);
+    expect(s.fake.sent.length).toBe(n);
+  });
+  it("no field the user writes in cuts what the user types", () => {
+    const files = readdirSync("ui", { recursive: true, encoding: "utf8" }).filter((f) => f.endsWith(".tsx"));
+    expect(files.length).toBeGreaterThan(20);
+    expect(files.filter((f) => /maxLength=/.test(readFileSync(`ui/${f}`, "utf8")))).toEqual([]);
+  });
+});
+
+describe("Desk replaced while something still runs in the background", () => {
+  it("only logs what it can't note any more", () => {
+    const db = new Database(":memory:");
+    const store = new Store(db);
+    store.problem("usage", "before");
+    db.close();
+    const said = vi.spyOn(console, "warn").mockImplementation(() => {});
+    store.problem("usage", "after");
+    store.resolve("usage");
+    expect(said).toHaveBeenCalledTimes(2);
+    said.mockRestore();
   });
 });
