@@ -442,7 +442,7 @@ export function deskCli(desk: Desk, oldChats: () => Promise<unknown>, library: (
         summary: "Draw an open card anew, change where it stands in the user's inbox, or move it to their \"For later\" list and back. What it says and asks never changes: its title, context, answers and responsible chat stay.",
         positionals: [{ name: "card", description: "card_…", required: true }],
         options: {
-          "screen-file": { type: "string", description: 'Absolute path (on the bb server) of the card drawn as a whole screen, HTML (the skill desk-cards); "" shows it plainly again. The user sees it the next time the user comes to the card, never while it is in front of them' },
+          "screen-file": { type: "string", description: 'Absolute path (on the bb server) of the card drawn as a whole screen, HTML (the skill desk-cards); "" shows it plainly again, from the next time the user comes to the card. A user who has the card open gets a new drawing right away, and what they filled in stays; if they are typing in the card, it waits until they leave the field or tap “Show it”' },
           priority: { type: "enum", values: [...PRIORITIES, "task"], description: "This card's own priority: now | soon | later; task: its task's again" },
           later: { type: "boolean", description: "Into the user's \"For later\" list (see card new --later)" },
           inbox: { type: "boolean", description: "Out of that list, back into the user's inbox. A card the user put there themselves the user takes out themselves, unless the user told you to" },

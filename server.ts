@@ -456,7 +456,7 @@ export default async function plugin(bb: BbPluginApi) {
         changed();
         return cardView(store, c);
       }),
-    cardAnswer: ({ id, answer, requestId }) => tap(requestId, "cardAnswer", requestRef(id, answer), async () => cardView(store, await desk.answer(id, answer, { wait: false }))),
+    cardAnswer: ({ id, answer, requestId, drawing }) => tap(requestId, "cardAnswer", requestRef(id, answer), async () => cardView(store, await desk.answer(id, answer, { wait: false, drawing }))),
     cardAsk: ({ id, text, again, requestId }) => tap(requestId, "cardAsk", requestRef(id, text), async () => {
       await desk.askOnCard(id, text, { wait: false, again });
       return cardView(store, store.mustCard(id));

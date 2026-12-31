@@ -6,7 +6,7 @@ import type { KFile, KTree } from "./knowledge.js";
 import { mask } from "./instructions.js";
 import { untag } from "./untag.js";
 
-export type AskView = { id: string; text: string; at: number; status: AskRow["status"]; stuck: AskRow["stuck"]; delivery: string | null; answer: string | null; answeredAt: number | null; error: string | null; thread: string | null; seen: boolean };
+export type AskView = { id: string; text: string; at: number; status: AskRow["status"]; stuck: AskRow["stuck"]; delivery: string | null; answer: string | null; added: string | null; answeredAt: number | null; error: string | null; thread: string | null; seen: boolean };
 export type CardView = {
   id: string;
   taskId: string;
@@ -137,7 +137,7 @@ export type JobsView = { jobs: JobView[]; error: string | null; readAt: number }
 export type ChatLinks = { links: { threadId: string; taskId: string; taskTitle: string; responsible: boolean; openCards: number; waiting: string | null; state: TaskRow["state"] }[]; chief: string };
 export type { KFile, KTree };
 
-export const askView = (a: AskRow): AskView => ({ id: a.id, text: a.text, at: a.at, status: a.status, stuck: a.stuck, delivery: a.delivery, answer: a.answer, answeredAt: a.answered_at, error: a.error, thread: a.thread_id, seen: !!a.seen_at });
+export const askView = (a: AskRow): AskView => ({ id: a.id, text: a.text, at: a.at, status: a.status, stuck: a.stuck, delivery: a.delivery, answer: a.answer, added: a.added, answeredAt: a.answered_at, error: a.error, thread: a.thread_id, seen: !!a.seen_at });
 
 const ENT: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', nbsp: " ", ndash: "–", mdash: "—", hellip: "…", euro: "€" };
 /** A page's own name (its <title>, else its first heading), when it says more than the card's title does. */

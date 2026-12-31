@@ -8,7 +8,9 @@ import { requestState } from "../src/once";
 import { importPlan, runImport } from "../src/import";
 import { MAX_FACE_BYTES, Store } from "../src/store";
 import { cardView } from "../src/views";
+import { stampOf } from "../src/screen";
 import { KIT_CSS, KIT_SCRIPT } from "../ui/card/kit";
+import { NO_FOCUS_SCRIPT, SCREEN_SCRIPT } from "../ui/card/screen";
 
 const CHIEF = "thr_chief";
 type Fake = Bb & { threads: Map<string, Partial<ThreadInfo>>; sent: { to: string; text: string }[]; failLookup: boolean; autos: Automation[]; runList: Record<string, AutomationRun[]> };
@@ -97,8 +99,8 @@ describe("cards and tasks", () => {
     expect(() => s.store.createCard({ task: t.id, title: "z", html: "a\u0000b" }, "t")).toThrow();
   });
 
-  it("ships a kit script that parses", () => {
-    expect(() => new Function(KIT_SCRIPT)).not.toThrow();
+  it("ships scripts that parse", () => {
+    for (const script of [KIT_SCRIPT, SCREEN_SCRIPT, NO_FOCUS_SCRIPT]) expect(() => new Function(script)).not.toThrow();
     expect(KIT_CSS).toContain(".k-photo{");
   });
 });
@@ -114,6 +116,17 @@ describe("where answers go", () => {
     await s.desk.answer(c.id, { kind: "option", option: "Yes" });
     expect(s.fake.sent.map((m) => m.to)).toEqual([CHIEF]);
     expect(s.store.card(c.id)!.state).toBe("answered");
+  });
+
+  it("says when the answer is to the drawing before the last change", async () => {
+    const t = s.store.createTask({ title: "T", priority: "soon", responsible: CHIEF }, "t");
+    const card = () => s.store.createCard({ task: t.id, title: "x", options: ["Yes"], screen: "<p>old</p>" }, "t");
+    const [same, changed, plain] = [card(), card(), card()];
+    for (const c of [changed, plain]) s.store.setCard(c.id, { screen: "<p>new</p>" }, "t");
+    await s.desk.answer(same.id, { kind: "option", option: "Yes" }, { drawing: stampOf("<p>old</p>") });
+    await s.desk.answer(changed.id, { kind: "option", option: "Yes" }, { drawing: stampOf("<p>old</p>") });
+    await s.desk.answer(plain.id, { kind: "option", option: "Yes" });
+    expect(s.fake.sent.map((m) => m.text.includes("before your last change"))).toEqual([false, true, false]);
   });
 
   it("hands a task to the chief when its chat is archived later", async () => {

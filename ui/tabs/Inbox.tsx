@@ -1,9 +1,11 @@
 // Inbox: the cards waiting for the user, one at a time, in their order (the chief places new ones, the user can move any:
 // the line under a card's header says why it stands where it does and opens the list to move it in). The user answers
-// with a tap, the rows of a group, or the card's page; or writes on the card: one Send, a small chat under the card, which keeps
-// its buttons. Its agent decides from the words whether the card is done (then it leaves) or replies there. Until then the card
+// with a tap, the rows of a group, or the card's page; or writes on the card: one Send. The card keeps its buttons, and the line under it opens the chat the message
+// went to (ui/card/CardChat.tsx). Its agent decides from the words whether the card is done (then it leaves) or replies there. Until then the card
 // waits for the agent, not for the user: not counted, not in Next, under "Waiting for a reply" in the list. Next skips without answering. "All" lists every card by
-// title. The card the user is reading doesn't change: it is shown as it was when it came up. A card that is no longer
+// title. A card's title, context and answers never change. Its drawing can: when its agent redraws it, the new one takes the
+// place of the old, with what the user filled in, and the status line says so; while the user is typing in the card, the new one
+// waits until they are done (ui/card/ScreenFrame.tsx). A card that is no longer
 // waiting (answered elsewhere, taken back) isn't held on screen: the next one shows.
 // Later (at the top left of every card, away from its answers and from Next) puts a card in "For later": not counted,
 // not in Next, no message to anyone. The list is under the inbox in the sheet of all cards, one tap from the bottom
@@ -24,10 +26,11 @@ import { ArrowUp, ArrowUpDown, ChevronDown, ChevronRight, ChevronUp, Clock, File
 import { DueSign, LaterSign, PrioFlag } from "../signs.js";
 import { plainLine } from "../knowledge/plain.js";
 import { PageFrame, type JsonValue, type Mark, type PageStore } from "../page/Page.js";
+import { CardChat } from "../card/CardChat.js";
 import { CardFace } from "../card/CardFace.js";
-import { ScreenFrame, type ScreenAnswer } from "../card/ScreenFrame.js";
+import { ScreenFrame, type ScreenAnswer, type Waiting } from "../card/ScreenFrame.js";
 import { gotStuck } from "../card/stuck.js";
-import { leftForDesk } from "../../src/screen";
+import { leftForDesk, stampOf } from "../../src/screen";
 import { draftIds, dropDraft, joined, readDraft, useDrafts, writeDraft } from "../drafts.js";
 
 type Kept = { text: string; rows: Record<string, "yes" | "no"> };
@@ -74,7 +77,9 @@ export function Inbox() {
   /** The sheet of all cards; "later": opened at the For later list. */
   const showAll = active && (here.overlay === "all" || here.overlay === "later");
   const [flash, setFlash] = useState<Flash | null>(null);
-  /** The card as it was when it came up (cards never change, but its asks and its presence in the list do). */
+  /** The agent redrew the card on screen, and the new drawing waits: the user is typing in the card, or wrote in a field the new one doesn't have. */
+  const [waiting, setWaiting] = useState<Waiting | null>(null);
+  /** The card on screen, also once it has left the list (what it says never changes; its drawing, its asks and its place do). */
   const shown = useRef<CardView | null>(null);
   /** Cards shown in this visit, to say when Next comes round to one again. */
   const seenIds = useRef(new Set<string>());
@@ -162,7 +167,7 @@ export function Inbox() {
   /** Where the card on screen last stood in the user's order, for "the next one" once it has left the list. */
   const lastIndex = useRef(0);
   if (liveCurrent && inbox && inbox.includes(liveCurrent)) lastIndex.current = inbox.indexOf(liveCurrent);
-  if (liveCurrent) shown.current = liveCurrent; // asks update live; the card itself never changes
+  if (liveCurrent) shown.current = liveCurrent; // its asks and its drawing update live; what it says never changes
   const current = currentId && shown.current?.id === currentId ? shown.current : null;
   const gone = !!current && !!cards && !liveCurrent; // answered or taken back elsewhere
   const readyElsewhere = queue.filter((c) => c.answerReady && c.id !== currentId);
@@ -463,7 +468,7 @@ export function Inbox() {
    * its request id) and sends it on; the status line says how it went. If Desk didn't take it (not sent, failed) the
    * card is back in the queue, marked and next, with the reason on it; the card on screen never changes.
    */
-  const submit = (card: CardView, a: Answer, what: string): boolean => {
+  const submit = (card: CardView, a: Answer, what: string, drawing?: string): boolean => {
     // The second tap of a double tap, landing on the card that just came up: ignored.
     if (performance.now() - shownAt.current < GUARD_MS) return false;
     // Known to be offline before the tap: nothing is sent, and the card stays where it is, saying so.
@@ -487,7 +492,7 @@ export function Inbox() {
     setMoved(null);
     setLast({ id: card.id, title, what, to: null, state: "sending", later: !!card.forLater, at: Date.now() });
     go(pickNext(card.id, false));
-    tapCall<CardView>(rpc, (requestId) => rpc.call("cardAnswer", { id: card.id, answer: a, requestId }), { ms: 40_000, what: "sending the answer", status: () => {}, requestId: own })
+    tapCall<CardView>(rpc, (requestId) => rpc.call("cardAnswer", { id: card.id, answer: a, requestId, ...(drawing ? { drawing } : {}) }), { ms: 40_000, what: "sending the answer", status: () => {}, requestId: own })
       .then((r) => {
         const to = r.answerTo ?? null;
         if (r.state === "answered") {
@@ -595,7 +600,14 @@ export function Inbox() {
             composerSlot={composerSlot}
             talkSlot={talkSlot}
             notice={errors[current.id] ? { text: errors[current.id]!, red: true } : (notices[current.id] ?? null)}
-            onAnswer={(a, what) => submit(current, a, what)}
+            onAnswer={(a, what, drawing) => submit(current, a, what, drawing)}
+            onWaiting={setWaiting}
+            onRedrawn={(moved) => {
+              // A tap meant for the drawing before doesn't answer this one.
+              shownAt.current = performance.now();
+              if (moved.length) setText(joined(moved.join("\n\n"), text));
+              say({ text: moved.length ? "The new version. What you wrote is in the field below." : "This card was just changed: the new version", tone: "info" });
+            }}
             initialRows={rowsOf(current.id) ?? current.kept?.rows}
             moving={moving}
             onMove={() => void move(current, !current.forLater)}
@@ -633,7 +645,7 @@ export function Inbox() {
       {orphan ? <Orphan key={orphan} draft={draftOf(orphan)!} onDrop={() => dropDraft(`card:${orphan}`)} /> : null}
       {/* One line of fixed height, always there: a short note, or how the user's last answer is going. Its text changes
           (being sent → reached / queued / came back) without moving anything. */}
-      <StatusLine flash={flash} last={last} chief={nav.chief} onChat={nav.openChat} moved={moved} onUndo={() => moved && void move(moved, false)} busy={moving} />
+      <StatusLine waiting={waiting} flash={flash} last={last} chief={nav.chief} onChat={nav.openChat} moved={moved} onUndo={() => moved && void move(moved, false)} busy={moving} />
       {/* One bar: All, the answer field, Next in one row while the user isn't typing; while the user types (or has text), the
           field takes the full width above All and Next. The field is always the same element (focus is kept), and
           All / Next keep focus in it on tap, so nothing jumps between the user's press and their release. */}
@@ -746,13 +758,22 @@ function Orphan({ draft, onDrop }: { draft: CardDraft; onDrop: () => void }) {
 }
 
 /** The fixed status line above the answer bar (one line, fixed height, cut with … ; nothing under it ever moves). */
-function StatusLine({ flash, last, chief, onChat, moved, onUndo, busy }: { flash: Flash | null; last: Outgoing | null; chief: string; onChat: (id: string) => void; moved: { title: string; at: number } | null; onUndo: () => void; busy: boolean }) {
+function StatusLine({ waiting, flash, last, chief, onChat, moved, onUndo, busy }: { waiting: Waiting | null; flash: Flash | null; last: Outgoing | null; chief: string; onChat: (id: string) => void; moved: { title: string; at: number } | null; onUndo: () => void; busy: boolean }) {
   const chat = (to: string | null) => (to === chief ? "the chief" : "its chat");
   let text = "";
   let tone = "text-muted-foreground";
   const next = last?.later ? "it's still in For later" : "card is next";
   // An answer that came back is said first: it is the news.
   const trouble = !!last && (last.state === "back" || last.state === "unsure") && last.at > (moved?.at ?? 0);
+  if (waiting && !trouble)
+    return (
+      <div className="flex h-6 shrink-0 items-center gap-2 px-3 text-xs font-medium text-blue-600 dark:text-blue-300" role="status" aria-live="polite">
+        <span className="min-w-0 truncate">{waiting.lost ? "The new version lacks a field you filled in" : "This card was changed meanwhile"}</span>
+        <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={waiting.show} className={LINE_BTN}>
+          Show it
+        </button>
+      </div>
+    );
   if (moved && !flash && !trouble)
     return (
       <div className="flex h-6 shrink-0 items-center gap-2 px-3 text-xs font-medium text-muted-foreground" role="status" aria-live="polite">
@@ -1088,7 +1109,7 @@ function PlaceSheet({ card, cards, onClose, onPlaced }: { card: CardView; cards:
 // ------------------------------------------------------------------ one card
 type Answer = { kind: "option"; option: string } | { kind: "text"; text: string } | { kind: "dismiss"; reason?: string } | { kind: "items"; items: { label: string; answer: "yes" | "no" }[] };
 
-function CardScreen({ card, position, total, text, setText, sending, onAsking, composerSlot, talkSlot, notice, onAnswer, initialRows, onRows, moving, onMove, onPlace, onAnswered, onOpenPage, onMore, reload }: { card: CardView; position: number; total: number; text: string; setText: (v: string) => void; sending: string | null; onAsking: (q: string | null) => void; composerSlot: HTMLElement | null; talkSlot: HTMLElement | null; notice: { text: string; red: boolean } | null; onAnswer: (a: Answer, what: string) => boolean; initialRows?: Record<string, "yes" | "no">; onRows: (rows: Record<string, "yes" | "no">) => void; moving: boolean; onMove: () => void; onPlace: () => void; onAnswered: (c: CardView, what: string) => void; onOpenPage: () => void; onMore: (more: boolean) => void; reload: () => Promise<void> }) {
+function CardScreen({ card, position, total, text, setText, sending, onAsking, composerSlot, talkSlot, notice, onAnswer, onWaiting, onRedrawn, initialRows, onRows, moving, onMove, onPlace, onAnswered, onOpenPage, onMore, reload }: { card: CardView; position: number; total: number; text: string; setText: (v: string) => void; sending: string | null; onAsking: (q: string | null) => void; composerSlot: HTMLElement | null; talkSlot: HTMLElement | null; notice: { text: string; red: boolean } | null; onAnswer: (a: Answer, what: string, drawing?: string) => boolean; onWaiting: (w: Waiting | null) => void; onRedrawn: (moved: string[]) => void; initialRows?: Record<string, "yes" | "no">; onRows: (rows: Record<string, "yes" | "no">) => void; moving: boolean; onMove: () => void; onPlace: () => void; onAnswered: (c: CardView, what: string) => void; onOpenPage: () => void; onMore: (more: boolean) => void; reload: () => Promise<void> }) {
   const rpc = useDeskRpc();
   const nav = useNav();
   const [busy, setBusy] = useState<string | null>(null);
@@ -1131,9 +1152,9 @@ function CardScreen({ card, position, total, text, setText, sending, onAsking, c
     if (inFlight.current || (long && (a.kind === "text" || a.kind === "dismiss"))) return;
     inFlight.current = true;
     // Not taken (a double tap's second tap, or offline before the tap): the card stays and can be answered.
-    if (!onAnswer(a, a.kind === "text" ? "Your answer" : a.kind === "items" ? "Your choices" : a.kind === "dismiss" ? "Dismissed" : `“${label}”`)) inFlight.current = false;
+    if (!onAnswer(a, a.kind === "text" ? "Your answer" : a.kind === "items" ? "Your choices" : a.kind === "dismiss" ? "Dismissed" : `“${label}”`, screen && plain === null ? stampOf(screen) : undefined)) inFlight.current = false;
   };
-  /** What the user typed goes to the card's chat. Once Desk has it, it stands under the card, with how it is going (Asks). */
+  /** What the user typed goes to the card's chat. Once Desk has it, the line under the card says how it is going (Conversation). */
   const ask = async () => {
     const q = text.trim();
     if (!q || inFlight.current || long) return;
@@ -1220,7 +1241,7 @@ function CardScreen({ card, position, total, text, setText, sending, onAsking, c
   const due = card.due ? dueInfo(card.due) : null;
 
   /** What the user wrote, with what is just being sent. */
-  const written: AskView[] = sending === null ? card.asks : [...card.asks, { id: "sending", text: sending.trim(), at: Date.now(), status: "sending", stuck: null, delivery: null, answer: null, answeredAt: null, thread: null, error: null, seen: false } as AskView];
+  const written: AskView[] = sending === null ? card.asks : [...card.asks, { id: "sending", text: sending.trim(), at: Date.now(), status: "sending", stuck: null, delivery: null, answer: null, added: null, answeredAt: null, thread: null, error: null, seen: false } as AskView];
   const open = focused || !!text.trim();
   const composer = (
     <div className="flex flex-col gap-2">
@@ -1246,11 +1267,20 @@ function CardScreen({ card, position, total, text, setText, sending, onAsking, c
     </div>
   );
 
-  // The card drawn by its agent: it has the whole space between Desk's line on top and the bar at the bottom. As it was
-  // when the card came up: a new drawing shows the next time the user comes to it.
-  const [screen] = useState(card.screen);
+  // The card drawn by its agent: it has the whole space between Desk's line on top and the bar at the bottom. This is
+  // the drawing on screen; ScreenFrame says when a new one has taken its place.
+  const [screen, setScreen] = useState(card.screen);
   const [plain, setPlain] = useState<string | null>(() => (screen && gotStuck(card.id, screen) ? "This card's own screen got stuck when it was opened last time, so here it is in plain form." : null));
   const [note, setNote] = useState<string | null>(null);
+  // Shown plainly, because it had no drawing yet or that one failed: a new one comes in its place, with the marks made here.
+  useEffect(() => {
+    if (!card.screen || card.screen === screen || openItem || (screen && !plain)) return;
+    if (!screen && Object.keys(rows).length) writeDraft(`screen:${card.id}`, { value: { own: null, rows, fields: {} } });
+    setScreen(card.screen);
+    setPlain(null);
+    setNote(null);
+    onRedrawn([]);
+  }, [card.screen, screen, plain, openItem]); // eslint-disable-line react-hooks/exhaustive-deps
   const why = useWhy();
   const top = (
     <div>
@@ -1329,7 +1359,7 @@ function CardScreen({ card, position, total, text, setText, sending, onAsking, c
   const itemSheet = openItem && card.items.some((i) => i.label === openItem) ? (
         <ItemSheet item={card.items.find((i) => i.label === openItem)!} index={card.items.findIndex((i) => i.label === openItem)} count={card.items.length} value={rows[openItem]} disabled={disabled} onMark={mark} pageLabel={card.hasPage ? (card.pageLabel ?? "The page behind this card") : null} onOpenPage={onOpenPage} onClose={() => setOpenItem(null)} />
       ) : null;
-  const conversation = talkSlot && written.length ? createPortal(<Conversation asks={written} busy={busy} disabled={disabled} onAgain={(a) => void again(a)} />, talkSlot) : null;
+  const conversation = talkSlot && written.length ? createPortal(<Conversation asks={written} chat={chatOf} drawn={!!screen && plain === null} busy={busy} disabled={disabled} onAgain={(a) => void again(a)} />, talkSlot) : null;
   /** What happened with the user's taps. */
   const told = (
     <>
@@ -1377,7 +1407,13 @@ function CardScreen({ card, position, total, text, setText, sending, onAsking, c
         <div className="shrink-0 px-3 pt-1">{top}</div>
         <div className="min-h-0 flex-1">
           <ScreenFrame
-            html={screen}
+            html={card.screen ?? screen}
+            onWaiting={onWaiting}
+            onShown={(html, lost) => {
+              setScreen(html);
+              setNote(null);
+              onRedrawn(lost);
+            }}
             title={card.title}
             cardId={card.id}
             onAnswer={fromScreen}
@@ -1611,7 +1647,7 @@ function Draft({ text, label, boxed }: { text: string; label: string; boxed?: bo
   );
 }
 
-// ------------------------------------------------------------------ the small chat under a card
+// ------------------------------------------------------------------ the chat behind a card
 /** Why there is no reply, in few words (Stuck, src/store.ts). */
 const NO_REPLY: Record<NonNullable<AskView["stuck"]>, string> = {
   error: "No reply: its chat stopped with an error",
@@ -1629,11 +1665,12 @@ function useRunning() {
 }
 
 /**
- * What the user wrote on a card, with the replies. One line under the card says how the newest stands; a tap opens it over
- * the card, and a tap on the line, back or Escape closes it again. The card itself keeps its size and place either way, and
- * the row with Later and the task's name stays in view. It never opens by itself.
+ * What the user wrote on a card, and the replies. One line under the card says how the newest stands; a tap opens the chat
+ * they are in over the card, at the user's last message. A tap on the line, back or Escape closes it. The card itself keeps
+ * its size and place either way, and the row with Later and the task's name stays in view (it sits higher on a drawn card).
+ * It never opens by itself.
  */
-function Conversation({ asks, busy, disabled, onAgain }: { asks: AskView[]; busy: string | null; disabled: boolean; onAgain: (a: AskView) => void }) {
+function Conversation({ asks, chat, drawn, busy, disabled, onAgain }: { asks: AskView[]; chat: string; drawn: boolean; busy: string | null; disabled: boolean; onAgain: (a: AskView) => void }) {
   const nav = useNav();
   const running = useRunning();
   const open = nav.tab === "inbox" && nav.here.overlay === "conversation";
@@ -1648,11 +1685,18 @@ function Conversation({ asks, busy, disabled, onAgain }: { asks: AskView[]; busy
         : fresh
           ? ["New reply", "text-blue-600 dark:text-blue-400", plainLine(fresh.answer!.split("\n").find((l) => l.trim()) ?? "")]
           : [count, "", last.status === "answered" ? last.text : going(last, running(last.thread))];
+  const got = asks.filter((a) => a.thread && a.status !== "failed" && a.stuck !== "lost" && a.stuck !== "gone");
+  // The chat of the newest message that went out: the card may have been handed to another chat since an earlier one.
+  const threadId = got.at(-1)?.thread ?? chat;
+  const here = got.filter((a) => a.thread === threadId);
+  /** Messages that turned up in the chat before Desk knew. */
+  const [arrived, setArrived] = useState<string[]>([]);
   return (
     <>
       {open ? (
-        <div id="card-conversation" role="region" aria-label="What you wrote on this card" className="absolute inset-x-0 bottom-11 z-10 max-h-[calc(100%-6rem)] overflow-y-auto overscroll-contain rounded-t-2xl border-t border-foreground/30 bg-background px-3 py-3 shadow-[0_-10px_14px_-6px_rgba(0,0,0,0.35)]">
-          <Asks asks={asks} busy={busy} disabled={disabled} onAgain={onAgain} />
+        <div id="card-conversation" role="region" aria-label="The chat behind this card" className={cn("absolute inset-x-0 bottom-11 z-10 flex flex-col overflow-hidden rounded-t-2xl border-t border-foreground/30 bg-background shadow-[0_-10px_14px_-6px_rgba(0,0,0,0.35)]", drawn ? "top-9" : "top-12")}>
+          <CardChat threadId={threadId} at={here.filter(inChat).at(-1)?.id ?? null} awaited={here.filter((a) => !inChat(a)).map((a) => a.id)} onArrived={(id) => setArrived((x) => (x.includes(id) ? x : [...x, id]))} />
+          <NotInChat asks={asks} arrived={arrived} busy={busy} disabled={disabled} onAgain={onAgain} />
         </div>
       ) : null}
       <button type="button" aria-expanded={open} aria-controls="card-conversation" className="relative z-10 flex h-11 w-full items-center gap-2 border-t bg-muted px-3 text-left text-sm hover:bg-accent" onMouseDown={(e) => e.preventDefault()} onClick={() => (open ? nav.closeOverlay() : nav.openOverlay("conversation"))}>
@@ -1671,61 +1715,44 @@ function Conversation({ asks, busy, disabled, onAgain }: { asks: AskView[]; busy
   );
 }
 
-function Asks({ asks, busy, disabled, onAgain }: { asks: AskView[]; busy: string | null; disabled: boolean; onAgain: (a: AskView) => void }) {
-  const nav = useNav();
+/** Surely in its chat: not still on its way, waiting behind other work, or lost. */
+const inChat = (a: AskView) => a.status === "answered" || (a.status === "sent" && a.stuck !== "lost" && a.stuck !== "gone" && a.delivery !== "queued");
+const noReply = (a: AskView) =>
+  a.status === "failed" ? `Not sent: ${a.error}` : a.status !== "answered" && a.stuck ? `${NO_REPLY[a.stuck]}${a.stuck === "late" ? ` (sent ${ago(a.at)} ago)` : a.stuck === "error" && a.error ? `: ${a.error}` : ""}` : null;
+
+/** Under the chat, what it doesn't show: messages that wait or weren't delivered, why no reply comes, and replies the agent added on the card later. */
+function NotInChat({ asks, arrived, busy, disabled, onAgain }: { asks: AskView[]; arrived: string[]; busy: string | null; disabled: boolean; onAgain: (a: AskView) => void }) {
   const running = useRunning();
-  // Opened, or written again: the newest message is at the top, its reply below it. A reply that arrives moves nothing.
-  const lastRef = useRef<HTMLDivElement>(null);
-  const lastId = asks[asks.length - 1]!.id;
-  useLayoutEffect(() => {
-    const el = lastRef.current, box = el?.closest<HTMLElement>("#card-conversation");
-    if (el && box) box.scrollTop += el.getBoundingClientRect().top - box.getBoundingClientRect().top - 12;
-  }, [lastId]);
-  const chatBtn = (id: string | null) =>
-    id ? (
-      <button type="button" className="min-h-8 text-sm font-medium text-blue-600 hover:underline dark:text-blue-400" onClick={() => nav.openChat(id)}>
-        Open chat ›
-      </button>
-    ) : null;
+  const last = asks[asks.length - 1]!;
+  const added = asks.filter((a) => a.added);
+  const missing = asks.filter((a) => !inChat(a) && !arrived.includes(a.id));
+  const wrong = noReply(last);
+  if (!added.length && !missing.length && !wrong) return null;
   return (
-    <section className="flex flex-col gap-3">
-      {asks.map((a, i) => {
-        // Answered together with a later message: nothing to say under this one.
-        const covered = asks.slice(i + 1).some((x) => x.status === "answered");
-        const wrong = a.status === "failed" ? `Not sent: ${a.error}` : a.status !== "answered" && a.stuck && !covered ? `${NO_REPLY[a.stuck]}${a.stuck === "late" ? ` (sent ${ago(a.at)} ago)` : a.stuck === "error" && a.error ? `: ${a.error}` : ""}` : null;
-        return (
-          <div key={a.id} ref={a.id === lastId ? lastRef : undefined} className="flex flex-col gap-1.5">
-            <div className="max-w-[85%] self-end whitespace-pre-wrap break-words rounded-2xl rounded-br-md bg-foreground/10 px-3 py-1.5 text-[15px]">{a.text}</div>
-            {a.status === "answered" ? (
-              a.answer ? (
-                <div className="flex flex-col items-start gap-1">
-                  <Markdown content={a.answer} className="text-[15px] leading-relaxed" />
-                  {a.id === lastId ? chatBtn(a.thread) : null}
-                </div>
-              ) : null
-            ) : wrong ? (
-              <div role="status" className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
-                <span className={cn("basis-full", a.stuck === "late" ? "text-amber-700 dark:text-amber-300" : "text-destructive")}>{wrong}</span>
-                {a.stuck !== "late" && a.id === lastId ? (
-                  <button type="button" disabled={disabled} className={cn("min-h-9", ANSWER_BTN)} onClick={() => onAgain(a)}>
-                    {busy === a.id ? "Sending…" : "Send again"}
-                  </button>
-                ) : null}
-                {a.stuck === "gone" ? null : chatBtn(a.thread)}
-              </div>
-            ) : a.status === "sending" ? (
-              <div className="self-end text-xs text-muted-foreground">Sending…</div>
-            ) : covered || a.id !== lastId ? null : (
-              <div role="status" className="flex flex-wrap items-center gap-x-2 text-sm text-muted-foreground">
-                <Hourglass className="size-3.5" />
-                <span>{going(a, running(a.thread))}</span>
-                {chatBtn(a.thread)}
-              </div>
-            )}
-          </div>
-        );
-      })}
-    </section>
+    <div className="flex max-h-[50%] shrink-0 flex-col gap-1.5 overflow-y-auto border-t px-3 py-2">
+      {added.map((a) => (
+        <div key={a.id}>
+          <div className="truncate text-xs text-muted-foreground">Added to the reply later{a === last ? "" : `, to “${a.text}”`}:</div>
+          <Markdown content={a.added!} className="text-[15px] leading-relaxed" />
+        </div>
+      ))}
+      {missing.map((a) => (
+        <div key={a.id} className="flex flex-col gap-1">
+          <div className="max-w-[85%] self-end whitespace-pre-wrap break-words rounded-2xl rounded-br-md bg-foreground/10 px-3 py-1.5 text-[15px]">{a.text}</div>
+          {a === last && wrong ? null : <div role="status" className={cn("self-end text-xs", noReply(a) ? "text-destructive" : "text-muted-foreground")}>{noReply(a) ?? going(a, running(a.thread))}</div>}
+        </div>
+      ))}
+      {wrong ? (
+        <div role="status" className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
+          <span className={cn("min-w-0 flex-1 break-words", last.stuck === "late" ? "text-amber-700 dark:text-amber-300" : "text-destructive")}>{wrong}</span>
+          {last.stuck !== "late" ? (
+            <button type="button" disabled={disabled} className={cn("min-h-9", ANSWER_BTN)} onClick={() => onAgain(last)}>
+              {busy === last.id ? "Sending…" : "Send again"}
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
   );
 }
 

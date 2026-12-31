@@ -187,6 +187,7 @@ describe("written on a card", () => {
     await s.desk.collectAnswers();
     s.store.markSeen(s.card.id);
     s.store.addReply(s.card.id, a.id, "It is.", "thr_w");
+    expect(s.store.ask(a.id)!.added).toBe("It is.");
     expect(s.view()).toMatchObject({ answerReady: true });
     expect(s.store.ask(a.id)!.answer).toBe("A helper is looking.\n\nIt is.");
   });

@@ -1,5 +1,13 @@
 // A card drawn as a whole screen by its agent: which of the card's answers the screen itself offers. What it doesn't
 // offer, Desk shows under it as before, so no answer is ever out of reach. Used by the app and by `bb desk card new`.
+
+/** A short fingerprint of a drawing, to tell whether the one on the user's screen is still the current one. */
+export const stampOf = (html: string) => {
+  let h = 0;
+  for (let i = 0; i < html.length; i++) h = (h * 31 + html.charCodeAt(i)) | 0;
+  return `${html.length}.${h}`;
+};
+
 type Shape = { options: string[]; items: { label: string }[]; drafts: { option: string | null; text: string }[]; hasPage: boolean };
 
 const ENT: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " ", euro: "€", ndash: "–", mdash: "—", hellip: "…", auml: "ä", ouml: "ö", uuml: "ü", Auml: "Ä", Ouml: "Ö", Uuml: "Ü", szlig: "ß" };

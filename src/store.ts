@@ -337,6 +337,8 @@ export const MIGRATIONS: string[] = [
   `ALTER TABLE cards ADD COLUMN place_at INTEGER`,
   `ALTER TABLE cards ADD COLUMN place_from INTEGER`,
   `ALTER TABLE cards ADD COLUMN place_told INTEGER`,
+  // The part of a reply that came with `bb desk card reply`: it isn't in the chat.
+  `ALTER TABLE asks ADD COLUMN added TEXT`,
 ];
 
 /** A plain migrator with bb.storage.migrate's semantics, for tests and tools that open the db directly. */
@@ -571,6 +573,8 @@ export type AskRow = {
   delivery: string | null;
   error: string | null;
   answer: string | null;
+  /** The part of `answer` that came with `bb desk card reply`, so it isn't in the chat. */
+  added: string | null;
   answered_at: number | null;
   seen_at: number | null;
 };
@@ -1598,8 +1602,8 @@ export class Store {
     return a;
   }
   /**
-   * An agent adds a reply after its turn on the message ended (what a helper found out, say). It shows under the card
-   * like the first one, and the card waits for the user again.
+   * An agent adds a reply after its turn on the message ended (what a helper found out, say). It isn't in the chat, so
+   * it is kept apart too (`added`) and shown below the chat, and the card waits for the user again.
    */
   addReply(cardId: string, askId: string | undefined, txt: string, by: Actor): Card {
     const c = this.mustCard(cardId);
@@ -1608,7 +1612,8 @@ export class Store {
     if (!s) throw new Invalid("The reply is empty (--text).");
     if (a.status === "sending" || a.status === "failed" || a.status === "resent") throw new Conflict("That message didn't get through, so there is nothing to reply to.");
     if (a.status !== "answered" && !a.stuck && a.thread_id === by) throw new Conflict("Not needed yet: what you write in this turn is shown under the card by itself. This command is for a reply that comes later.");
-    this.db.prepare(`UPDATE asks SET status = 'answered', answer = ?, answered_at = ?, stuck = NULL, error = NULL, seen_at = NULL WHERE id = ?`).run([a.answer, s].filter(Boolean).join("\n\n").slice(-40_000), this.now(), a.id);
+    const both = (old: string | null) => [old, s].filter(Boolean).join("\n\n").slice(-40_000);
+    this.db.prepare(`UPDATE asks SET status = 'answered', answer = ?, added = ?, answered_at = ?, stuck = NULL, error = NULL, seen_at = NULL WHERE id = ?`).run(both(a.answer), both(a.added), this.now(), a.id);
     this.log("ask", `Reply on “${c.title}”: ${s.slice(0, 300)}`, by, { task: c.task_id, card: c.id });
     return this.card(c.id)!;
   }

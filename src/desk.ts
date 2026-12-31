@@ -6,6 +6,7 @@ import { apartFor, type Apart } from "./apart.js";
 import type { Pick } from "./chat-model.js";
 import { Conflict, Invalid, MAX_TITLE, NotFound, Store, type Actor, type AskRow, type Card, type ItemAnswer, type Stuck, type TaskRow, text } from "./store.js";
 import { MAX_WHY, MAX_WRITTEN } from "./limits.js";
+import { stampOf } from "./screen.js";
 
 export type ThreadInfo = {
   id: string;
@@ -138,8 +139,9 @@ export class Desk {
    * With wait: false it returns right then and the send to the chat goes on here in the background, so the inbox
    * moves on at once; a failure puts the card back (open, with the reason, and a problem), no confirmation within
    * the send's time-out makes it unsure, both visible in the inbox. With wait: true it returns when bb confirmed.
+   * `drawing`: the one on the user's screen (stampOf). If the agent has redrawn the card since, it is told.
    */
-  async answer(cardId: string, a: { kind: "option"; option: string } | { kind: "text"; text: string } | { kind: "items"; items: ItemAnswer[] } | { kind: "page"; text: string } | { kind: "dismiss"; reason?: string }, opts: { wait?: boolean } = {}): Promise<Card> {
+  async answer(cardId: string, a: { kind: "option"; option: string } | { kind: "text"; text: string } | { kind: "items"; items: ItemAnswer[] } | { kind: "page"; text: string } | { kind: "dismiss"; reason?: string }, opts: { wait?: boolean; drawing?: string } = {}): Promise<Card> {
     const card = this.store.mustCard(cardId);
     let answer: string;
     if (a.kind === "option") {
@@ -166,14 +168,15 @@ export class Desk {
 
     const { attempt } = this.store.beginAnswer(card.id, answer, a.kind);
     this.bb.changed();
-    const run = this.deliverAnswer(card, attempt, answer, a.kind);
+    const older = !!opts.drawing && opts.drawing !== (card.screen && stampOf(card.screen));
+    const run = this.deliverAnswer(card, attempt, answer, a.kind, older);
     if (opts.wait !== false) return run;
     const p = run.catch(() => undefined).finally(() => this.inFlight.delete(p));
     this.inFlight.add(p);
     return this.store.mustCard(card.id);
   }
 
-  private async deliverAnswer(card: Card, attempt: string, answer: string, kind: string): Promise<Card> {
+  private async deliverAnswer(card: Card, attempt: string, answer: string, kind: string, older: boolean): Promise<Card> {
     const a = { kind };
     let target: { thread: string; why: string };
     let sending = false;
@@ -184,7 +187,7 @@ export class Desk {
       // The user's words first, exactly as the user gave them; Desk's context after a rule, marked [Desk], in neutral words.
       const how = a.kind === "page" ? "Sent from the page behind" : a.kind === "option" ? "Tapped on" : a.kind === "items" ? "Rows marked on" : a.kind === "dismiss" ? "Dismissed (Dismiss: the user wants it gone, nothing more asked) on" : "Answer to";
       const wrote = this.store.asks(card.id).some((x) => x.status !== "failed");
-      const msg = deskNote(answer, `${how} your card ${q(card.title)} in task ${q(task.title)}${task.state === "open" ? "" : ", which is closed"}. The card has left the inbox.${wrote ? " They had also written on it before: what you already did on those words, don't do again." : ""} (${card.id}, ${task.id})`);
+      const msg = deskNote(answer, `${how} your card ${q(card.title)} in task ${q(task.title)}${task.state === "open" ? "" : ", which is closed"}. The card has left the inbox.${older ? " You have redrawn this card, but the user still had the version before your last change on screen when they answered: the answer is to that version, and they haven't seen the new one." : ""}${wrote ? " They had also written on it before: what you already did on those words, don't do again." : ""} (${card.id}, ${task.id})`);
       sending = true;
       const delivery = await this.bb.send(target.thread, msg);
       const done = this.store.finishAnswer(card.id, attempt, answer, kind, target.thread, delivery, "user");

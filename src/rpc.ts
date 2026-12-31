@@ -47,6 +47,8 @@ export const rpcContract = defineRpcContract({
       .object({
         id: cardId,
         requestId: requestId.optional(),
+        /** Which drawing of the card was on screen (stampOf), if it was drawn. */
+        drawing: z.string().max(40).optional(),
         answer: z.discriminatedUnion("kind", [
           z.object({ kind: z.literal("option"), option: z.string().min(1).max(200) }),
           z.object({ kind: z.literal("text"), text: z.string().min(1).max(DOOR) }),

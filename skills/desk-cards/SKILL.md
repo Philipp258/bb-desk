@@ -35,7 +35,9 @@ The parts below are a start: use what fits, change it, or draw your own.
 | `<button data-open-page>` | opens the page behind the card (`--page-file`) |
 | `bb.answer(text)`, `bb.decide({"Row": "yes"})`, `bb.save(v)`, `bb.saved`, `await bb.ready()` | the same from a script, after the user's tap |
 
-- What the user fills in or marks is kept while the card is open.
+- What the user fills in or marks is kept until the card is answered, also when you redraw it. The card may be on their screen, with them writing in it, at the moment you redraw it, so:
+  - Give every field a name or an id and keep it: that is how the new drawing finds what they wrote. Your new text in a field only shows if they left that field empty or as it was.
+  - What a script holds (the step they are at, texts it keeps itself) is only kept if it goes through `bb.save`. The new drawing gets what the old one saved as `bb.saved`. If your script fills fields from it, skip empty texts, or they replace the new text you wrote.
 - An answer that isn't on the screen is shown under it by Desk, so nothing is out of reach. Desk's own: the line on top (task, priority, age, Dismiss), and the field for the user's own words with Next at the bottom.
 - A text that goes to another person (`--draft`) has to stand on the screen word for word.
 - Buttons all look alike: the card suggests no answer.
